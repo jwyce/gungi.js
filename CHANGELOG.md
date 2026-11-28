@@ -1,5 +1,18 @@
 # gungi.js
 
+## 3.4.13
+
+### Patch Changes
+
+- 04830b1: Block archer diagonal jumps on every square the straight line to the target crosses.
+
+  - A tier-2/3 archer's diagonal jump to (±2,3) / (±3,4) is now also blocked by a higher tower on (±2,2) / (±3,3), the square diagonally behind the target. This applies to move generation and to check detection.
+
+- 31bf397: Stop offering tactician (謀) drop betrayal (`新謀…返`) during the draft phase, where players only place pieces.
+- beb5ac9: Fix fourfold repetition comparing only the board.
+
+  - `isFourfoldRepetition()` now compares the full position: the board, both hands and the side to move (the first three FEN fields). The same board with the other side to move, or with different hands, no longer counts as a repeat, so games are no longer drawn too early.
+
 ## 3.4.12
 
 ### Patch Changes
