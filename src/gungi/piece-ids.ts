@@ -151,9 +151,20 @@ function identifyAffectedPieces(move: Move): {
 			break;
 
 		case 'arata':
-			// Hand piece affected + placement square
+			// Hand piece affected + placement square (+ any converted betrayal pieces)
 			handPieceTypes.push({ color: move.color, type: move.piece });
-			placementSquare = move.to;
+			placementSquare = move.to.split('-').slice(0, 2).join('-');
+			if (move.captured) {
+				move.captured.forEach((capturedPiece) => {
+					capturedPieces.push({
+						square: capturedPiece.square,
+						tier: capturedPiece.tier,
+						type: capturedPiece.type,
+						color: capturedPiece.color,
+					});
+					handPieceTypes.push({ color: move.color, type: capturedPiece.type });
+				});
+			}
 			break;
 
 		case 'betray':
@@ -427,12 +438,24 @@ function handleArataMove(
 		placedPiece.id = prevHandPiece.id;
 	}
 
+	// If this arata move also performs betrayal conversions, transfer spent
+	// hand IDs to converted pieces before assigning remaining hand IDs.
+	if (move.captured && move.captured.length > 0) {
+		assignBetrayalConversionIds(
+			currentState,
+			previousState,
+			move,
+			modeCode,
+			new Set<PieceType>([move.piece])
+		);
+	}
+
 	// Hand piece (if still exists with count > 0) gets a NEW ID
 	// This ensures unique IDs and allows the "remaining" hand pieces to be distinct
 	const currentHandPiece = currentState.hand.find(
 		(hp) => hp.type === move.piece && hp.color === move.color
 	);
-	if (currentHandPiece) {
+	if (currentHandPiece && !currentHandPiece.id) {
 		const nextId = findNextAvailableId(
 			currentState,
 			modeCode,
@@ -440,6 +463,57 @@ function handleArataMove(
 			move.piece
 		);
 		currentHandPiece.id = nextId;
+	}
+}
+
+function assignBetrayalConversionIds(
+	currentState: ParsedFEN,
+	previousState: ParsedFEN,
+	move: Move,
+	modeCode: number,
+	alreadyTransferredHandTypes: Set<PieceType>
+): void {
+	if (!move.captured) return;
+
+	const transferredHandTypes = new Set<PieceType>(alreadyTransferredHandTypes);
+	for (const capturedPiece of move.captured) {
+		const convertedBoardPiece = findPieceAtSquare(
+			currentState.board,
+			capturedPiece.square,
+			capturedPiece.type,
+			move.color,
+			capturedPiece.tier
+		);
+		if (convertedBoardPiece && !convertedBoardPiece.id) {
+			const prevHandPiece = previousState.hand.find(
+				(hp) => hp.type === capturedPiece.type && hp.color === move.color
+			);
+			if (prevHandPiece?.id && !transferredHandTypes.has(capturedPiece.type)) {
+				convertedBoardPiece.id = prevHandPiece.id;
+				transferredHandTypes.add(capturedPiece.type);
+			} else {
+				convertedBoardPiece.id = findNextAvailableId(
+					currentState,
+					modeCode,
+					move.color,
+					capturedPiece.type
+				);
+			}
+		}
+	}
+
+	for (const capturedPiece of move.captured) {
+		const handPiece = currentState.hand.find(
+			(hp) => hp.type === capturedPiece.type && hp.color === move.color
+		);
+		if (handPiece && !handPiece.id) {
+			handPiece.id = findNextAvailableId(
+				currentState,
+				modeCode,
+				move.color,
+				capturedPiece.type
+			);
+		}
 	}
 }
 
@@ -452,59 +526,17 @@ function handleBetrayalMove(
 	move: Move,
 	modeCode: number
 ): void {
-	// Handle the tactician's movement (onboard move or arata drop)
 	if (move.from) {
 		handleRegularMove(currentState, previousState, move);
+		assignBetrayalConversionIds(
+			currentState,
+			previousState,
+			move,
+			modeCode,
+			new Set<PieceType>()
+		);
 	} else {
 		handleArataMove(currentState, previousState, move, modeCode);
-	}
-
-	// Transfer spent hand IDs to converted board pieces BEFORE assigning IDs to
-	// remaining hand pieces so move() and same-mode load(after) agree.
-	if (move.captured) {
-		const transferredHandTypes = new Set<PieceType>();
-		for (const capturedPiece of move.captured) {
-			const convertedBoardPiece = findPieceAtSquare(
-				currentState.board,
-				capturedPiece.square,
-				capturedPiece.type,
-				move.color,
-				capturedPiece.tier
-			);
-			if (convertedBoardPiece && !convertedBoardPiece.id) {
-				const prevHandPiece = previousState.hand.find(
-					(hp) => hp.type === capturedPiece.type && hp.color === move.color
-				);
-				if (
-					prevHandPiece?.id &&
-					!transferredHandTypes.has(capturedPiece.type)
-				) {
-					convertedBoardPiece.id = prevHandPiece.id;
-					transferredHandTypes.add(capturedPiece.type);
-				} else {
-					convertedBoardPiece.id = findNextAvailableId(
-						currentState,
-						modeCode,
-						move.color,
-						capturedPiece.type
-					);
-				}
-			}
-		}
-
-		for (const capturedPiece of move.captured) {
-			const handPiece = currentState.hand.find(
-				(hp) => hp.type === capturedPiece.type && hp.color === move.color
-			);
-			if (handPiece && !handPiece.id) {
-				handPiece.id = findNextAvailableId(
-					currentState,
-					modeCode,
-					move.color,
-					capturedPiece.type
-				);
-			}
-		}
 	}
 }
 

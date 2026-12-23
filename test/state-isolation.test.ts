@@ -182,10 +182,21 @@ describe('move() that fails', () => {
 		const beforeFen = gungi.fen();
 		const beforeBoard = gungi.board();
 		const beforeHand = gungi.hand();
-		const spy = vi.spyOn(gungi, 'isCheckmate').mockImplementationOnce(() => {
-			throw new Error('injected checkmate failure');
+		const originalCheckmate = gungi.isCheckmate.bind(gungi);
+		let calls = 0;
+		const spy = vi.spyOn(gungi, 'isCheckmate').mockImplementation(() => {
+			calls += 1;
+			if (calls === 2) {
+				// First call is inside moves() -> isGameOver(); second is post-commit.
+				expect(gungi.fen()).not.toBe(beforeFen);
+				throw new Error('injected post-commit checkmate failure');
+			}
+			return originalCheckmate();
 		});
-		expect(() => gungi.move(TAKE)).toThrow('injected checkmate failure');
+		expect(() => gungi.move(TAKE)).toThrow(
+			'injected post-commit checkmate failure'
+		);
+		expect(calls).toBe(2);
 		spy.mockRestore();
 		expect(gungi.fen()).toBe(beforeFen);
 		expect(gungi.board()).toStrictEqual(beforeBoard);
@@ -270,15 +281,20 @@ describe('piece IDs', () => {
 		}
 	});
 
-	it('assigns identical IDs for partial betrayal via move() and same-mode load(after)', () => {
-		const fen = '4m4/9/9/3|d:d|5/4|W:T|4/9/9/9/4M4 D2/- w 3 - 1';
-		const viaMove = new Gungi(fen);
-		const played = viaMove.move('謀(5-5-2)(4-6-3)返兵2');
+	it.each([
+		['4m4/9/9/3|d:d|5/4|W:T|4/9/9/9/4M4 D2/- w 3 - 1', '謀(5-5-2)(4-6-3)返兵2'],
+		['4m4/9/9/9/4|d:W|4/9/9/9/4M4 T2D2/- w 3 - 1', '新謀(5-5-3)返兵'],
+	])(
+		'assigns identical IDs for betrayal via move() and same-mode load(after) (%s)',
+		(fen, san) => {
+			const viaMove = new Gungi(fen);
+			const played = viaMove.move(san);
 
-		const viaLoad = new Gungi(fen);
-		viaLoad.load(played.after);
+			const viaLoad = new Gungi(fen);
+			viaLoad.load(played.after);
 
-		expect(viaMove.board()).toStrictEqual(viaLoad.board());
-		expect(viaMove.hand()).toStrictEqual(viaLoad.hand());
-	});
+			expect(viaMove.board()).toStrictEqual(viaLoad.board());
+			expect(viaMove.hand()).toStrictEqual(viaLoad.hand());
+		}
+	);
 });
