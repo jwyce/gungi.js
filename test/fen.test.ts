@@ -8,6 +8,7 @@ import {
 	parseFEN,
 	validateFen,
 } from '../src/gungi/fen';
+import { Gungi } from '../src/gungi/gungi';
 import { piece, SetupMode } from '../src/gungi/utils';
 
 describe('parseFEN', () => {
@@ -341,5 +342,98 @@ describe('validateFen', () => {
 		const result = validateFen(fen);
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('expected an integer');
+	});
+
+	const board = (rank5: string) => `4m4/9/9/9/${rank5}/9/9/9/4M4`;
+	const marshals = '4m4/9/9/9/9/9/9/9/4M4';
+
+	it.each([
+		['zero white hand count', `${marshals} D0/- w 3 - 1`, 'invalid count'],
+		['zero black hand count', `${marshals} -/d0 w 3 - 1`, 'invalid count'],
+		['zero after a valid count', `${marshals} D1S0/- w 3 - 1`, 'invalid count'],
+		['repeated hand piece', `${marshals} D1D1/- w 3 - 1`, 'duplicate piece'],
+		['empty bottom tier', `${board('4|:D|4')} -/- w 3 - 1`, 'invalid piece'],
+		['empty top tier', `${board('4|D:|4')} -/- w 3 - 1`, 'invalid piece'],
+		['empty middle tier', `${board('4|D::D|4')} -/- w 3 - 1`, 'invalid piece'],
+		[
+			'two codes in a tier',
+			`${board('4|mg:D|4')} -/- w 3 - 1`,
+			'invalid piece',
+		],
+		[
+			'marshal under a piece',
+			'9/9/9/3|m:d|5/9/9/9/9/4M4 -/- w 3 - 1',
+			'buried marshal',
+		],
+		[
+			'marshal in the middle of a tower',
+			'4m4/9/9/9/9/9/9/9/4|D:M:S|4 -/- w 3 - 1',
+			'buried marshal',
+		],
+		[
+			'white to move in a black-only draft',
+			`${marshals} D1/d1 w 3 b 1`,
+			"active player 'w' cannot draft",
+		],
+		[
+			'black to move in a white-only draft',
+			`${marshals} D1/d1 b 3 w 1`,
+			"active player 'b' cannot draft",
+		],
+		[
+			'active drafter without pieces',
+			`${marshals} -/d1 w 3 wb 1`,
+			"drafting player 'w' has no pieces in hand",
+		],
+		[
+			'solo drafter without pieces',
+			`${marshals} D1/- b 3 b 1`,
+			"drafting player 'b' has no pieces in hand",
+		],
+		[
+			'waiting drafter without pieces',
+			`${marshals} D2/- w 3 wb 1`,
+			"drafting player 'b' has no pieces in hand",
+		],
+	])('should reject a %s', (_, fen, error) => {
+		const result = validateFen(fen);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain(error);
+		expect(() => new Gungi(fen)).toThrow('Invalid FEN');
+	});
+
+	it.each([
+		['marshal on top of a tower', '4m4/9/9/9/9/9/9/9/4|D:S:M|4 -/- w 3 - 1'],
+		['highest hand count', `${marshals} D9/d9 w 3 - 1`],
+		['same piece in both hands', `${marshals} D1/d1 w 3 - 1`],
+		['black drafting alone', `${marshals} -/d1 b 3 b 1`],
+		['empty hands after the draft', `${marshals} -/- b 3 - 1`],
+	])('should accept a %s', (_, fen) => {
+		expect(validateFen(fen)).toStrictEqual({ ok: true });
+		expect(new Gungi(fen).fen()).toBe(fen);
+	});
+});
+
+describe('draft order', () => {
+	it('lets black go on alone after white finishes, until black finishes', () => {
+		const gungi = new Gungi(ADVANCED_POSITION);
+		gungi.move('新帥(9-5-1)終');
+		expect(gungi.getDraftingRights()).toStrictEqual({ w: false, b: true });
+		for (const san of ['新帥(1-5-1)', '新兵(1-1-1)']) {
+			gungi.move(san);
+			expect(gungi.turn()).toBe('b');
+			expect(gungi.inDraft()).toBe(true);
+		}
+		gungi.move('新兵(1-1-2)付終');
+		expect(gungi.inDraft()).toBe(false);
+		expect(gungi.turn()).toBe('w');
+	});
+
+	it('ends both drafts when black finishes', () => {
+		const gungi = new Gungi(ADVANCED_POSITION);
+		gungi.move('新帥(9-5-1)');
+		gungi.move('新帥(1-5-1)終');
+		expect(gungi.getDraftingRights()).toStrictEqual({ w: false, b: false });
+		expect(gungi.turn()).toBe('w');
 	});
 });

@@ -131,4 +131,41 @@ describe('comments', () => {
 		expect(gungi2.getComments()).toHaveLength(2);
 		expect(gungi2.pgn({ withComments: true })).toBe(pgnWithComments);
 	});
+
+	it.each([
+		'score 3.5',
+		'move 2...',
+		'1. 兵(7-1-1)(6-1-1) was better',
+		'two  spaces',
+		' padded ',
+		'two\nlines',
+		'<br />',
+		'開始 {nested',
+	])('should roundtrip %j verbatim', (comment) => {
+		const gungi = new Gungi(INTRO_POSITION);
+		gungi.move('兵(7-1-1)(6-1-1)');
+		gungi.setComment(comment);
+		gungi.move('侍(3-4-1)(4-4-1)');
+
+		for (const newline of ['\n', '<br />']) {
+			const pgn = gungi.pgn({ withComments: true, maxWidth: 1, newline });
+			const copy = new Gungi();
+			copy.loadPgn(pgn, INTRO_POSITION, { newline });
+			expect(copy.fen()).toBe(gungi.fen());
+			expect(copy.getComments()).toStrictEqual(gungi.getComments());
+		}
+	});
+
+	it('should parse movetext around comments', () => {
+		const gungi = new Gungi();
+		gungi.loadPgn(
+			'{ignored 1.} 1.兵(7-1-1)(6-1-1){a 1.5}侍(3-4-1)(4-4-1)\n\n{b}2. 兵(6-1-1)(5-1-1) {}',
+			INTRO_POSITION
+		);
+		expect(gungi.history()).toHaveLength(3);
+		expect(gungi.getComments().map((c) => c.comment)).toStrictEqual([
+			'a 1.5',
+			'b',
+		]);
+	});
 });

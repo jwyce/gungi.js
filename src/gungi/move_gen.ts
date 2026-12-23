@@ -173,7 +173,9 @@ export function generateMovesForSquare(square: string, fen: string) {
 					const combos = getBetrayalCombos(t, hand, piece.color);
 					acc.push(
 						...combos.map((combo) =>
-							createMove(piece, `${s}-${p.tier + 1}`, fen, 'betray', combo)
+							createMove(piece, `${s}-${p.tier + 1}`, fen, 'betray', combo, {
+								tower: t,
+							})
 						)
 					);
 				}
@@ -272,23 +274,17 @@ export function generateArata(piece: HandPiece, fen: string) {
 				// If only 1 piece left, must end draft - no option to continue
 				if (!isLastPiece) {
 					acc.push(createMove(arata, `${s}-${t}`, fen, 'arata'));
-					acc.push(
-						...betrayalCombos.map((combo) =>
-							createMove(arata, `${s}-${t}`, fen, 'arata', combo)
-						)
-					);
 				}
-				acc.push(createMove(arata, `${s}-${t}`, fen, 'arata', [], true));
 				acc.push(
-					...betrayalCombos.map((combo) =>
-						createMove(arata, `${s}-${t}`, fen, 'arata', combo, true)
-					)
+					createMove(arata, `${s}-${t}`, fen, 'arata', [], {
+						draftFinished: true,
+					})
 				);
 			} else {
 				acc.push(createMove(arata, `${s}-${t}`, fen, 'arata'));
 				acc.push(
 					...betrayalCombos.map((combo) =>
-						createMove(arata, `${s}-${t}`, fen, 'arata', combo)
+						createMove(arata, `${s}-${t}`, fen, 'arata', combo, { tower })
 					)
 				);
 			}
@@ -298,13 +294,30 @@ export function generateArata(piece: HandPiece, fen: string) {
 	}, [] as Move[]);
 }
 
+/**
+ * Names the betrayed pieces. If an identical enemy piece in the tower is left
+ * alone, the type doesn't say which one was picked, so its tier is added: 返兵2.
+ */
+function betrayedPieces(betrayed: Piece[], tower: Piece[] = []) {
+	const countTwins = (pieces: Piece[], p: Piece) =>
+		pieces.filter((o) => o.type === p.type && o.color === p.color).length;
+
+	return betrayed
+		.map((p) =>
+			countTwins(tower, p) > countTwins(betrayed, p)
+				? `${p.type}${p.tier}`
+				: p.type
+		)
+		.join('');
+}
+
 function createMove(
 	piece: Piece,
 	to: string,
 	fen: string,
 	type: Move['type'],
 	captured?: Piece[],
-	draftFinished?: boolean
+	{ draftFinished, tower }: { draftFinished?: boolean; tower?: Piece[] } = {}
 ) {
 	const from = piece.tier !== 0 ? `(${piece.square}-${piece.tier})` : '';
 	const toTier = +(to.split('-').at(-1) ?? 0);
@@ -314,7 +327,7 @@ function createMove(
 		type === 'tsuke' || (toTier !== 1 && toTier - piece.tier > 0) ? '付' : '';
 	const betray =
 		type === 'betray' || (type === 'arata' && captured && captured.length > 0)
-			? `返${captured?.map((p) => p.type).join('')}`
+			? `返${betrayedPieces(captured ?? [], tower)}`
 			: '';
 	const draftDone = draftFinished ? '終' : '';
 
@@ -417,6 +430,10 @@ function generateCombinations<T>(items: T[]): T[][] {
 	return result;
 }
 
+/**
+ * A tower can only be betrayed if the player could replace every enemy piece in
+ * it. Given that, they may convert any of them, not necessarily all.
+ */
 function getBetrayalCombos(
 	tower: Piece[],
 	hand: HandPiece[],
@@ -431,13 +448,12 @@ function getBetrayalCombos(
 		return acc;
 	}, new Map<PieceType, number>());
 
-	const betrayalOptions = Array.from(enemyCountMap.entries())
-		.filter(([type, count]) =>
+	const canReplaceAll = Array.from(enemyCountMap.entries()).every(
+		([type, count]) =>
 			playerHand.some((p) => p.type === type && p.count >= count)
-		)
-		.flatMap(([type]) => enemies.filter((e) => e.type === type));
+	);
 
-	return generateCombinations(betrayalOptions);
+	return canReplaceAll ? generateCombinations(enemies) : [];
 }
 
 function getAttackedSquares(square: string, board: Board): string[] {
