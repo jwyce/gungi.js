@@ -176,6 +176,42 @@ describe('move() that fails', () => {
 		expect(gungi.history()).toStrictEqual([]);
 		expect(gungi.fen()).toBe(CAPTURE);
 	});
+
+	it('rolls back state and history if terminal evaluation throws after commit', () => {
+		const gungi = new Gungi(CAPTURE);
+		const beforeFen = gungi.fen();
+		const beforeBoard = gungi.board();
+		const beforeHand = gungi.hand();
+		const spy = vi.spyOn(gungi, 'isCheckmate').mockImplementationOnce(() => {
+			throw new Error('injected checkmate failure');
+		});
+		expect(() => gungi.move(TAKE)).toThrow('injected checkmate failure');
+		spy.mockRestore();
+		expect(gungi.fen()).toBe(beforeFen);
+		expect(gungi.board()).toStrictEqual(beforeBoard);
+		expect(gungi.hand()).toStrictEqual(beforeHand);
+		expect(gungi.history()).toStrictEqual([]);
+		expect(gungi.undo()).toBeNull();
+	});
+
+	it('rejects malformed delimiter-injected captured piece objects', () => {
+		const fen = '4m4/9/9/3|d:d|5/4|W:T|4/9/9/9/4M4 D2/- w 3 - 1';
+		const gungi = new Gungi(fen);
+		const both = (gungi.moves({ verbose: true }) as Move[]).find(
+			(m) => m.type === 'betray' && m.captured?.length === 2
+		)!;
+		const forged = {
+			...both,
+			captured: [
+				{
+					...both.captured![0],
+					square: '4-6,1|兵,b,4-6',
+					tier: 2,
+				},
+			],
+		};
+		expect(() => gungi.move(forged)).toThrow('Illegal move');
+	});
 });
 
 describe('piece IDs', () => {
@@ -232,5 +268,17 @@ describe('piece IDs', () => {
 				before
 			);
 		}
+	});
+
+	it('assigns identical IDs for partial betrayal via move() and same-mode load(after)', () => {
+		const fen = '4m4/9/9/3|d:d|5/4|W:T|4/9/9/9/4M4 D2/- w 3 - 1';
+		const viaMove = new Gungi(fen);
+		const played = viaMove.move('謀(5-5-2)(4-6-3)返兵2');
+
+		const viaLoad = new Gungi(fen);
+		viaLoad.load(played.after);
+
+		expect(viaMove.board()).toStrictEqual(viaLoad.board());
+		expect(viaMove.hand()).toStrictEqual(viaLoad.hand());
 	});
 });

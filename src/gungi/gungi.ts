@@ -112,21 +112,40 @@ function findBySan(moves: Move[], input: string) {
 	);
 }
 
+function comparePieces(a: Piece, b: Piece) {
+	if (a.type !== b.type) return a.type < b.type ? -1 : 1;
+	if (a.color !== b.color) return a.color < b.color ? -1 : 1;
+	if (a.square !== b.square) return a.square < b.square ? -1 : 1;
+	return a.tier - b.tier;
+}
+
+function sameCaptured(a: Piece[] | undefined, b: Piece[] | undefined) {
+	const left = a ?? [];
+	const right = b ?? [];
+	if (left.length !== right.length) return false;
+	if (left.length === 0) return true;
+	const sortedLeft = [...left].sort(comparePieces);
+	const sortedRight = [...right].sort(comparePieces);
+	return sortedLeft.every((p, i) => {
+		const q = sortedRight[i];
+		return (
+			p.type === q.type &&
+			p.color === q.color &&
+			p.square === q.square &&
+			p.tier === q.tier
+		);
+	});
+}
+
 /** Compares by value, so copied or deserialized moves match too. */
 function isSameMove(a: MoveInput, b: MoveInput) {
-	const pieces = (m: MoveInput) =>
-		(m.captured ?? [])
-			.map((p) => [p.type, p.color, p.square, p.tier].join())
-			.sort()
-			.join('|');
-
 	return (
 		a.piece === b.piece &&
 		a.type === b.type &&
 		(a.from ?? '') === (b.from ?? '') &&
 		a.to === b.to &&
 		Boolean(a.draftFinished) === Boolean(b.draftFinished) &&
-		pieces(a) === pieces(b)
+		sameCaptured(a.captured, b.captured)
 	);
 }
 
@@ -423,11 +442,18 @@ export class Gungi {
 		this.#history.push(found);
 		this.#undoStates.push(before);
 
-		// Append game state symbols to SAN
-		if (this.isCheckmate() || this.isStalemate()) {
-			found.san += '#';
-		} else if (this.isFourfoldRepetition() || this.isInsufficientMaterial()) {
-			found.san += '=';
+		try {
+			// Append game state symbols to SAN
+			if (this.isCheckmate() || this.isStalemate()) {
+				found.san += '#';
+			} else if (this.isFourfoldRepetition() || this.isInsufficientMaterial()) {
+				found.san += '=';
+			}
+		} catch (error) {
+			this.#setState(before);
+			this.#history.pop();
+			this.#undoStates.pop();
+			throw error;
 		}
 
 		return cloneMove(found);
