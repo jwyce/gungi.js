@@ -173,7 +173,15 @@ export function generateMovesForSquare(square: string, fen: string) {
 					const combos = getBetrayalCombos(t, hand, piece.color);
 					acc.push(
 						...combos.map((combo) =>
-							createMove(piece, `${s}-${p.tier + 1}`, fen, 'betray', combo)
+							createMove(
+								piece,
+								`${s}-${p.tier + 1}`,
+								fen,
+								'betray',
+								combo,
+								undefined,
+								t
+							)
 						)
 					);
 				}
@@ -274,21 +282,37 @@ export function generateArata(piece: HandPiece, fen: string) {
 					acc.push(createMove(arata, `${s}-${t}`, fen, 'arata'));
 					acc.push(
 						...betrayalCombos.map((combo) =>
-							createMove(arata, `${s}-${t}`, fen, 'arata', combo)
+							createMove(
+								arata,
+								`${s}-${t}`,
+								fen,
+								'arata',
+								combo,
+								undefined,
+								tower
+							)
 						)
 					);
 				}
 				acc.push(createMove(arata, `${s}-${t}`, fen, 'arata', [], true));
 				acc.push(
 					...betrayalCombos.map((combo) =>
-						createMove(arata, `${s}-${t}`, fen, 'arata', combo, true)
+						createMove(arata, `${s}-${t}`, fen, 'arata', combo, true, tower)
 					)
 				);
 			} else {
 				acc.push(createMove(arata, `${s}-${t}`, fen, 'arata'));
 				acc.push(
 					...betrayalCombos.map((combo) =>
-						createMove(arata, `${s}-${t}`, fen, 'arata', combo)
+						createMove(
+							arata,
+							`${s}-${t}`,
+							fen,
+							'arata',
+							combo,
+							undefined,
+							tower
+						)
 					)
 				);
 			}
@@ -298,13 +322,29 @@ export function generateArata(piece: HandPiece, fen: string) {
 	}, [] as Move[]);
 }
 
+/**
+ * Names the betrayed pieces. When the tower holds another enemy piece of the same type that
+ * stays loyal, the type alone is ambiguous, so its tier is added: 返兵2.
+ */
+function betrayedPieces(betrayed: Piece[], tower: Piece[]) {
+	return betrayed
+		.map((p) => {
+			const isTwin = (o: Piece) => o.type === p.type && o.color === p.color;
+			const isAmbiguous =
+				tower.filter(isTwin).length > betrayed.filter(isTwin).length;
+			return isAmbiguous ? `${p.type}${p.tier}` : p.type;
+		})
+		.join('');
+}
+
 function createMove(
 	piece: Piece,
 	to: string,
 	fen: string,
 	type: Move['type'],
 	captured?: Piece[],
-	draftFinished?: boolean
+	draftFinished?: boolean,
+	tower: Piece[] = []
 ) {
 	const from = piece.tier !== 0 ? `(${piece.square}-${piece.tier})` : '';
 	const toTier = +(to.split('-').at(-1) ?? 0);
@@ -314,7 +354,7 @@ function createMove(
 		type === 'tsuke' || (toTier !== 1 && toTier - piece.tier > 0) ? '付' : '';
 	const betray =
 		type === 'betray' || (type === 'arata' && captured && captured.length > 0)
-			? `返${captured?.map((p) => p.type).join('')}`
+			? `返${betrayedPieces(captured ?? [], tower)}`
 			: '';
 	const draftDone = draftFinished ? '終' : '';
 

@@ -22,6 +22,7 @@
 // (only if they have the piece in their hand they capture the enemy piece and replaces it with their own); this is denoted by a '返'
 // after the last coordinate followed by the piece(s) they are converting (in no particular order). Thus 謀(4-9-2)(5-8-3)返中槍 denotes
 // the tactician converting a major general and a lancer in a tower.
+// If the tower holds two identical enemy pieces and only one is converted, its tier follows it: 返兵2.
 //
 // If the move captures the enemy marshal, "勝" is appended and the game is over.
 // If the move is a fourfold repetition, "停" is appended and the game is a draw.

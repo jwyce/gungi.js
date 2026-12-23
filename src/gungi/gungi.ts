@@ -85,6 +85,42 @@ export {
 	isSquareAttacked,
 };
 
+/**
+ * Finds a move by its SAN, with or without the end-of-game mark. Before 3.6 a betrayal didn't
+ * say which of two identical pieces it meant and always converted the lower one; old games
+ * still replay that way.
+ */
+function findBySan(moves: Move[], input: string) {
+	const san = (s: string) => s.replace(/[=#]$/, '');
+	const withoutTiers = (s: string) =>
+		san(s).replace(/返.*$/, (betrayal) => betrayal.replace(/\d/g, ''));
+
+	return (
+		moves.find((m) => san(m.san) === san(input)) ??
+		moves.find((m) => withoutTiers(m.san) === san(input))
+	);
+}
+
+/** Compares by value, so a move that was copied or sent over a network still matches. */
+function isSameMove(a: Move, b: Partial<Move>) {
+	const betrayedTiers = (m: Partial<Move>) =>
+		m.type === 'capture'
+			? ''
+			: (m.captured ?? [])
+					.map((p) => p.tier)
+					.sort()
+					.join();
+
+	return (
+		a.piece === b.piece &&
+		a.type === b.type &&
+		(a.from ?? '') === (b.from ?? '') &&
+		a.to === b.to &&
+		Boolean(a.draftFinished) === Boolean(b.draftFinished) &&
+		betrayedTiers(a) === betrayedTiers(b)
+	);
+}
+
 export class Gungi {
 	#board!: Board;
 	#hand!: HandPiece[];
@@ -363,21 +399,14 @@ export class Gungi {
 
 	move(move: string | Exclude<Move, 'color' | 'san' | 'before' | 'after'>) {
 		const moves = this.moves({ verbose: true }) as Move[];
-		const normalizedInput =
-			typeof move === 'string' ? move.replace(/[=#]$/, '') : null;
 		const found =
 			typeof move === 'string'
-				? moves.find((m) => m.san === normalizedInput || m.san === move)
-				: moves.find(
-						(m) =>
-							move.piece === m.piece &&
-							move.type === m.type &&
-							move.from === m.from &&
-							move.to === m.to &&
-							move.captured === m.captured &&
-							move.draftFinished === m.draftFinished
-					);
-		if (!found) throw new Error(`Illegal move: ${move}`);
+				? findBySan(moves, move)
+				: moves.find((m) => isSameMove(m, move));
+		if (!found)
+			throw new Error(
+				`Illegal move: ${typeof move === 'string' ? move : move.san}`
+			);
 
 		this.#history.push(found);
 		this.#initializeState(found.after, found);
@@ -396,10 +425,17 @@ export class Gungi {
 		if (this.isGameOver()) return [];
 
 		if (opts?.square) {
-			const moves = generateMovesForSquare(opts.square, this.fen());
+			// the draft only places pieces
+			const moves = this.inDraft()
+				? []
+				: generateMovesForSquare(opts.square, this.fen());
 			return opts.verbose ? moves : moves.map((move) => move.san);
 		} else if (opts?.arata) {
-			const moves = generateArata(opts.arata, this.fen());
+			const { type, color } = opts.arata;
+			const isInHand = this.#hand.some(
+				(hp) => hp.type === type && hp.color === color && hp.count > 0
+			);
+			const moves = isInHand ? generateArata(opts.arata, this.fen()) : [];
 			return opts.verbose ? moves : moves.map((move) => move.san);
 		} else if (this.inDraft()) {
 			const moves = this.hand().flatMap((hp) => generateArata(hp, this.fen()));

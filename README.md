@@ -768,6 +768,8 @@ The `draftFinished` field is included when a move is ending the drafting phase.
 
 The `san` field is the move in Standard Algebraic Notation (SAN).
 
+A tactician doesn't have to betray every enemy piece in the tower. `moves()` returns one move for each combination the player has the hand pieces for, and the `返` part of the SAN lists the pieces that are converted. If the tower holds identical enemy pieces and only some of them are converted, each one is followed by its tier: `返兵2` converts the soldier on tier 2 and leaves the other one alone.
+
 The `before` and `after` keys contain the FEN of the position before and after the move.
 
 ### .pgn([ options ])
