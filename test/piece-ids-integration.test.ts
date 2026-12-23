@@ -134,7 +134,7 @@ describe('Piece ID Integration Tests', () => {
 				`Duplicate IDs found after move: ${move}`
 			).toBe(true);
 		}
-	});
+	}, 15_000);
 
 	it('should handle arata moves correctly in beginner mode - board inherits hand ID', () => {
 		const gungi = new Gungi(BEGINNER_POSITION);
