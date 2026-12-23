@@ -284,6 +284,7 @@ describe('piece IDs', () => {
 	it.each([
 		['4m4/9/9/3|d:d|5/4|W:T|4/9/9/9/4M4 D2/- w 3 - 1', '謀(5-5-2)(4-6-3)返兵2'],
 		['4m4/9/9/9/4|d:W|4/9/9/9/4M4 T2D2/- w 3 - 1', '新謀(5-5-3)返兵'],
+		['4m4/9/9/9/4|d:D|4/9/9/9/4M4 T2D2/- w 3 - 1', '新謀(5-5-3)返兵'],
 	])(
 		'assigns identical IDs for betrayal via move() and same-mode load(after) (%s)',
 		(fen, san) => {

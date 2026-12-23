@@ -96,7 +96,7 @@ function identifyAffectedPieces(move: Move): {
 		type: PieceType;
 		color: Color;
 	}>;
-	placementSquare?: string;
+	placedPiece?: { square: string; tier: number; type: PieceType; color: Color };
 	handPieceTypes: Array<{ color: Color; type: PieceType }>;
 } {
 	const capturedPieces: Array<{
@@ -109,7 +109,9 @@ function identifyAffectedPieces(move: Move): {
 	let movingPiece:
 		| { square: string; tier: number; type: PieceType; color: Color }
 		| undefined;
-	let placementSquare: string | undefined;
+	let placedPiece:
+		| { square: string; tier: number; type: PieceType; color: Color }
+		| undefined;
 
 	switch (move.type) {
 		case 'route':
@@ -150,10 +152,16 @@ function identifyAffectedPieces(move: Move): {
 			}
 			break;
 
-		case 'arata':
-			// Hand piece affected + placement square (+ any converted betrayal pieces)
+		case 'arata': {
+			// Hand piece affected + exact placed tier (+ any converted betrayal pieces)
 			handPieceTypes.push({ color: move.color, type: move.piece });
-			placementSquare = move.to.split('-').slice(0, 2).join('-');
+			const [toRank, toFile, toTier] = move.to.split('-').map(Number);
+			placedPiece = {
+				square: `${toRank}-${toFile}`,
+				tier: toTier,
+				type: move.piece,
+				color: move.color,
+			};
 			if (move.captured) {
 				move.captured.forEach((capturedPiece) => {
 					capturedPieces.push({
@@ -166,6 +174,7 @@ function identifyAffectedPieces(move: Move): {
 				});
 			}
 			break;
+		}
 
 		case 'betray':
 			// Track moving tactician and captured/converted pieces
@@ -196,7 +205,7 @@ function identifyAffectedPieces(move: Move): {
 			break;
 	}
 
-	return { movingPiece, capturedPieces, placementSquare, handPieceTypes };
+	return { movingPiece, capturedPieces, placedPiece, handPieceTypes };
 }
 
 /**
@@ -218,7 +227,12 @@ function preserveUnaffectedPieceIds(
 			type: PieceType;
 			color: Color;
 		}>;
-		placementSquare?: string;
+		placedPiece?: {
+			square: string;
+			tier: number;
+			type: PieceType;
+			color: Color;
+		};
 		handPieceTypes: Array<{ color: Color; type: PieceType }>;
 	}
 ): void {
@@ -253,8 +267,14 @@ function preserveUnaffectedPieceIds(
 			return true;
 		}
 
-		// Check if it's at the placement square (for arata moves)
-		if (affectedPieces.placementSquare === square) {
+		// Check if it's the newly placed piece (for arata moves)
+		if (
+			affectedPieces.placedPiece &&
+			affectedPieces.placedPiece.square === square &&
+			affectedPieces.placedPiece.tier === tier &&
+			affectedPieces.placedPiece.type === type &&
+			affectedPieces.placedPiece.color === color
+		) {
 			return true;
 		}
 
