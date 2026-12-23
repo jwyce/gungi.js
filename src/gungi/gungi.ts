@@ -1,7 +1,15 @@
 import pc from 'picocolors';
 import type { ParsedFEN } from './fen';
 import type { PGNOptions } from './pgn';
-import type { Board, Color, HandPiece, Move, Piece, SetupMode } from './utils';
+import type {
+	Board,
+	Color,
+	HandPiece,
+	Move,
+	MoveInput,
+	Piece,
+	SetupMode,
+} from './utils';
 import {
 	ADVANCED_POSITION,
 	BEGINNER_POSITION,
@@ -26,6 +34,8 @@ import {
 	BLACK,
 	CANNON,
 	CANONICAL_NAMES,
+	cloneBoard,
+	cloneMove,
 	ENGLISH_NAMES,
 	FEN_CODES,
 	FORTRESS,
@@ -85,6 +95,41 @@ export {
 	isSquareAttacked,
 };
 
+/**
+ * Finds a move by its SAN, with or without the end-of-game mark. Before v3.6 a
+ * partial betrayal of identical pieces didn't name a tier and always converted
+ * the lowest match, so a SAN without tiers still means that one.
+ */
+function findBySan(moves: Move[], input: string) {
+	const unmarked = (san: string) => san.replace(/[=#]$/, '');
+	const withoutTiers = (san: string) =>
+		unmarked(san).replace(/返.*$/, (betrayal) => betrayal.replace(/\d/g, ''));
+
+	const san = unmarked(input);
+	return (
+		moves.find((m) => unmarked(m.san) === san) ??
+		moves.find((m) => withoutTiers(m.san) === san)
+	);
+}
+
+/** Compares by value, so copied or deserialized moves match too. */
+function isSameMove(a: MoveInput, b: MoveInput) {
+	const pieces = (m: MoveInput) =>
+		(m.captured ?? [])
+			.map((p) => [p.type, p.color, p.square, p.tier].join())
+			.sort()
+			.join('|');
+
+	return (
+		a.piece === b.piece &&
+		a.type === b.type &&
+		(a.from ?? '') === (b.from ?? '') &&
+		a.to === b.to &&
+		Boolean(a.draftFinished) === Boolean(b.draftFinished) &&
+		pieces(a) === pieces(b)
+	);
+}
+
 export class Gungi {
 	#board!: Board;
 	#hand!: HandPiece[];
@@ -94,33 +139,35 @@ export class Gungi {
 	#mode!: SetupMode;
 
 	#history: Move[] = [];
-	#previousState: ParsedFEN | null = null;
+	// the state before each move in #history, so undo restores piece IDs exactly
+	#undoStates: ParsedFEN[] = [];
+	#state: ParsedFEN | null = null;
 	#comments: Map<string, string> = new Map();
 
 	#initPosition: string;
 
-	#initializeState(fen: string, move?: Move | null) {
-		// Assign IDs using the previous state and move info for stability
-		const stateWithIds = assignPieceIdsWithState(
-			fen,
-			this.#previousState,
-			move
-		);
+	#setState(state: ParsedFEN) {
+		this.#board = state.board;
+		this.#hand = state.hand;
+		this.#turn = state.turn;
+		this.#moveNumber = state.moveNumber;
+		this.#drafting = state.drafting;
+		this.#mode = state.mode;
+		this.#state = state;
+	}
 
-		this.#board = stateWithIds.board;
-		this.#hand = stateWithIds.hand;
-		this.#turn = stateWithIds.turn;
-		this.#moveNumber = stateWithIds.moveNumber;
-		this.#drafting = stateWithIds.drafting;
-		this.#mode = stateWithIds.mode;
-
-		// Update the previous state for next time
-		this.#previousState = stateWithIds;
+	/** Starts a new game from the FEN. An invalid FEN leaves the game as it was. */
+	#startFrom(fen: string) {
+		// Assign IDs using the current state, so pieces that stay put keep theirs
+		this.#setState(assignPieceIdsWithState(fen, this.#state));
+		this.#history = [];
+		this.#undoStates = [];
+		this.#comments.clear();
 	}
 
 	constructor(fen?: string) {
 		this.#initPosition = fen ?? INTRO_POSITION;
-		this.#initializeState(this.#initPosition);
+		this.#startFrom(this.#initPosition);
 	}
 
 	ascii(opts?: { english?: boolean }) {
@@ -159,7 +206,7 @@ export class Gungi {
 	}
 
 	board() {
-		return this.#board;
+		return cloneBoard(this.#board);
 	}
 
 	captured(color?: Color) {
@@ -180,9 +227,7 @@ export class Gungi {
 	}
 
 	clear() {
-		this.#initializeState(ADVANCED_POSITION);
-		this.#history = [];
-		this.#comments.clear();
+		this.#startFrom(ADVANCED_POSITION);
 	}
 
 	fen() {
@@ -197,26 +242,27 @@ export class Gungi {
 	}
 
 	get(square: string) {
-		return get(square, this.#board);
+		return get(square, this.#board)?.map((p) => ({ ...p }));
 	}
 
 	getDraftingRights(color?: Color) {
-		return color ? this.#drafting[color] : this.#drafting;
+		return color ? this.#drafting[color] : { ...this.#drafting };
 	}
 
 	getTop(square: string) {
-		return getTop(square, this.#board);
+		const top = getTop(square, this.#board);
+		return top && { ...top };
 	}
 
 	hand(color?: Color) {
-		return color
-			? this.#hand.filter((piece) => piece.color === color)
-			: this.#hand;
+		return this.#hand
+			.filter((piece) => !color || piece.color === color)
+			.map((piece) => ({ ...piece }));
 	}
 
 	history(opts?: { verbose?: boolean }) {
 		return opts?.verbose
-			? this.#history
+			? this.#history.map(cloneMove)
 			: this.#history.map((move) => move.san);
 	}
 
@@ -339,7 +385,7 @@ export class Gungi {
 	}
 
 	load(fen: string) {
-		this.#initializeState(fen);
+		this.#startFrom(fen);
 	}
 
 	loadPgn(
@@ -347,9 +393,7 @@ export class Gungi {
 		fen = ADVANCED_POSITION,
 		opts?: Pick<PGNOptions, 'newline'>
 	) {
-		this.#initializeState(fen);
-		this.#history = [];
-		this.#comments.clear();
+		this.#startFrom(fen);
 
 		const parsed = parsePGN(pgn, opts);
 		parsed.moves.forEach((move, i) => {
@@ -361,61 +405,63 @@ export class Gungi {
 		});
 	}
 
-	move(move: string | Exclude<Move, 'color' | 'san' | 'before' | 'after'>) {
+	move(move: string | MoveInput) {
 		const moves = this.moves({ verbose: true }) as Move[];
-		const normalizedInput =
-			typeof move === 'string' ? move.replace(/[=#]$/, '') : null;
 		const found =
 			typeof move === 'string'
-				? moves.find((m) => m.san === normalizedInput || m.san === move)
-				: moves.find(
-						(m) =>
-							move.piece === m.piece &&
-							move.type === m.type &&
-							move.from === m.from &&
-							move.to === m.to &&
-							move.captured === m.captured &&
-							move.draftFinished === m.draftFinished
-					);
-		if (!found) throw new Error(`Illegal move: ${move}`);
+				? findBySan(moves, move)
+				: moves.find((m) => isSameMove(m, move));
+		if (!found) {
+			const input =
+				typeof move === 'string' ? move : (move.san ?? JSON.stringify(move));
+			throw new Error(`Illegal move: ${input}`);
+		}
 
+		const before = this.#state!;
+		// throws if the resulting position is invalid, before anything is recorded
+		this.#setState(assignPieceIdsWithState(found.after, before, found));
 		this.#history.push(found);
-		this.#initializeState(found.after, found);
+		this.#undoStates.push(before);
 
 		// Append game state symbols to SAN
 		if (this.isCheckmate() || this.isStalemate()) {
-			this.#history.at(-1)!.san += '#';
+			found.san += '#';
 		} else if (this.isFourfoldRepetition() || this.isInsufficientMaterial()) {
-			this.#history.at(-1)!.san += '=';
+			found.san += '=';
 		}
 
-		return found;
+		return cloneMove(found);
 	}
 
 	moves(opts?: { square?: string; arata?: HandPiece; verbose?: boolean }) {
-		if (this.isGameOver()) return [];
+		const moves = this.isGameOver() ? [] : this.#generateMoves(opts);
+		return opts?.verbose ? moves : moves.map((move) => move.san);
+	}
 
-		if (opts?.square) {
-			const moves = generateMovesForSquare(opts.square, this.fen());
-			return opts.verbose ? moves : moves.map((move) => move.san);
-		} else if (opts?.arata) {
-			const moves = generateArata(opts.arata, this.fen());
-			return opts.verbose ? moves : moves.map((move) => move.san);
-		} else if (this.inDraft()) {
-			const moves = this.hand().flatMap((hp) => generateArata(hp, this.fen()));
-			return opts?.verbose ? moves : moves.map((move) => move.san);
-		} else {
-			const boardMoves = SQUARES.flatMap((square) =>
-				generateMovesForSquare(square, this.fen())
-			);
+	/** A filter only ever narrows down the full list of legal moves. */
+	#generateMoves(filter?: { square?: string; arata?: HandPiece }): Move[] {
+		const fen = this.fen();
+		const { square, arata } = filter ?? {};
 
-			const handMoves = this.hand().flatMap((hp) =>
-				generateArata(hp, this.fen())
-			);
-
-			const moves = [...boardMoves, ...handMoves];
-			return opts?.verbose ? moves : moves.map((move) => move.san);
+		if (square) {
+			// the draft only places pieces
+			return this.inDraft() ? [] : generateMovesForSquare(square, fen);
 		}
+
+		if (arata) {
+			const held = this.#hand.find(
+				(hp) =>
+					hp.type === arata.type && hp.color === arata.color && hp.count > 0
+			);
+			return held ? generateArata(held, fen) : [];
+		}
+
+		return [
+			...(this.inDraft()
+				? []
+				: SQUARES.flatMap((square) => generateMovesForSquare(square, fen))),
+			...this.#hand.flatMap((hp) => generateArata(hp, fen)),
+		];
 	}
 
 	moveNumber() {
@@ -431,9 +477,7 @@ export class Gungi {
 	}
 
 	reset() {
-		this.#initializeState(this.#initPosition);
-		this.#history = [];
-		this.#comments.clear();
+		this.#startFrom(this.#initPosition);
 	}
 
 	turn() {
@@ -443,7 +487,7 @@ export class Gungi {
 	undo() {
 		const lastMove = this.#history.pop();
 		if (lastMove) {
-			this.#initializeState(lastMove.before);
+			this.#setState(this.#undoStates.pop()!);
 			return lastMove;
 		}
 

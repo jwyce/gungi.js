@@ -50,6 +50,8 @@ console.log(gungi.pgn());
 
 ## API
 
+Methods that return pieces, hands, drafting rights or moves return copies. Changing them doesn't affect the game.
+
 ### Constants
 
 ```js
@@ -572,7 +574,7 @@ gungi.isGameOver();
 
 ### .load(fen)
 
-Clears the board and loads the provided FEN string. Throws an exception if the FEN is invalid.
+Starts a new game from the provided FEN string. The move history, captures, comments and repetition count of the previous game are cleared. Throws an exception if the FEN is invalid, in which case the current game is left as it was.
 
 ```ts
 const gungi = new Gungi();
@@ -647,11 +649,11 @@ gungi.move('大(1-4-1)(2-10-1)');
 
 #### .move() - Object Notation
 
-A move object contains `to`, `from`, `piece`, `type` and, `captured` and `draftFinished` (only when necessary) fields.
+A move object contains `to`, `from`, `piece`, `type` and, `captured` and `draftFinished` (only when necessary) fields. They're compared by value, so a move from `.moves({ verbose: true })` can be copied or sent as JSON before it's played. The order of `captured` doesn't matter.
 
 ```ts
 const gungi = new Gungi(INTRO_POSITION);
-gungi.move({ piece: SOLIDER, from: '7-1-1', to: '6-1-1', type: 'route' });
+gungi.move({ piece: SOLDIER, from: '7-1-1', to: '6-1-1', type: 'route' });
 // -> {
 //      piece: '兵',
 //      color: 'w',
@@ -678,7 +680,7 @@ gungi.moveNumber();
 
 ### .moves({ square?: Square, arata?: HandPiece, verbose = false} = {})
 
-Returns a list of legal moves from the current position. This function takes an optional object which can be used to generate detailed move objects or to restrict the move generator to specific squares or arata.
+Returns a list of legal moves from the current position. This function takes an optional object which can be used to generate detailed move objects or to restrict the move generator to specific squares or arata. The restricted list is always a part of the full one: `square` returns no moves during the draft, and `arata` returns no moves for a piece that isn't in the hand of the player to move.
 
 ```ts
 const gungi = new Gungi(INTRO_POSITION);
@@ -762,13 +764,30 @@ The `from` and `to` fields are from and to squares in algebraic notation.
 
 The `type` field is the type of move made (`route`, `tsuke`, `capture`, `betray`, `arata`).
 
-The `piece` and `captured` fields contain the lowercase representation of the applicable piece (mgijwnrsfdcakt). The captured field are only present when the move is a valid capture or betrayal.
+The `piece` field is the symbol of the moving piece. The `captured` field lists the pieces that are captured or betrayed, each with its `type`, `color`, `square` and `tier`. It's only present when the move is a capture or a betrayal, or ends the draft (then it's empty).
 
 The `draftFinished` field is included when a move is ending the drafting phase.
 
-The `san` field is the move in Standard Algebraic Notation (SAN).
+The `san` field is the move in Standard Algebraic Notation (SAN). Every legal move in a position has a different SAN.
 
 The `before` and `after` keys contain the FEN of the position before and after the move.
+
+#### Betrayal (返)
+
+When a tactician (謀) stacks onto a tower, either from the board or by arata, it can convert enemy pieces in that tower. Each converted piece is replaced by one from the player's hand.
+
+A tower can only be betrayed if the player holds a matching piece for **every** enemy piece in it. A tactician played by arata has left the hand by then, so it doesn't count. If that holds, the player may convert any of the enemy pieces, not necessarily all, and `.moves()` returns one move for each choice.
+
+| Enemy pieces in the tower | Hand                    | Choices                |
+| ------------------------- | ----------------------- | ---------------------- |
+| 兵, 兵                    | 兵 ×1                   | none                   |
+| 兵, 兵                    | 兵 ×2                   | `返兵1` `返兵2` `返兵兵` |
+| 兵, 忍                    | 兵 ×1                   | none                   |
+| 兵, 忍                    | 兵 ×1, 忍 ×1            | `返兵` `返忍` `返兵忍` |
+| 謀                        | 謀 ×1, played by arata  | none                   |
+| 謀                        | 謀 ×2, one by arata     | `返謀`                 |
+
+The SAN lists the converted pieces after `返`. If the tower holds identical enemy pieces and only some of them are converted, each converted one is followed by its tier: `謀(5-5-2)(4-6-3)返兵2` converts the 兵 on tier 2 and leaves the one on tier 1 alone. SANs from before v3.6 don't have the tier and are read as the lowest match.
 
 ### .pgn([ options ])
 
@@ -909,7 +928,7 @@ gungi.undo();
 
 ### validateFen(fen):
 
-This static function returns a validation object specifying validity or the errors found within the FEN string.
+This static function returns a validation object specifying validity or the errors found within the FEN string. Besides the syntax, it checks that nothing is stacked on a marshal, and that during the draft the player to move can draft and every drafting player has a piece in hand.
 
 ```ts
 import { validateFen } from 'gungi.js';

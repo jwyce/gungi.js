@@ -34,6 +34,9 @@ export type Move = {
 	captured?: Piece[];
 };
 
+/** The fields that identify a move; the rest of a `Move` is ignored as input. */
+export type MoveInput = Pick<Move, 'piece' | 'to' | 'type'> & Partial<Move>;
+
 export type SetupMode = 'intro' | 'beginner' | 'intermediate' | 'advanced';
 export const setupModeToCode: Record<SetupMode, number> = {
 	intro: 0,
@@ -236,6 +239,16 @@ export const FEN_CODES: Record<PieceType, string> = {
 	筒: 'k',
 	謀: 't',
 };
+
+export const cloneBoard = (board: Board): Board =>
+	board.map((rank) =>
+		rank.map((tower) => tower.map((p) => (p ? { ...p } : null)))
+	);
+
+export const cloneMove = (move: Move): Move => ({
+	...move,
+	...(move.captured && { captured: move.captured.map((p) => ({ ...p })) }),
+});
 
 export function updateHand(
 	pieces: Piece[],

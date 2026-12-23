@@ -29,13 +29,15 @@
 //    A set of one or more consecutive empty squares within a rank is denoted by a digit from "1" to "9", corresponding to the number of squares.
 // 2: Hand piece data:
 //    Each piece in hand is represented by a single character (see above) followed by the number of that piece in hand (1-9);
-//    white's hand piecs come first followed by black's separated by a '/'. if a player has no pieces in hand, it's represented with the character '-'
+//    white's hand piecs come first followed by black's separated by a '/'. if a player has no pieces in hand, it's represented with the character '-'.
+//    Each piece is listed at most once per hand.
 // 3: Active player:
 //    "w" means that White is to move; "b" means that Black is to move.
 // 4: Setup mode:
 //    "0" means intro placement, "1" for Beginner, "2" for Intermediate, "3" for Advanced
 // 5: Drafting availability:
-//    If neither side has the ability to draft, this field uses the character "-". Otherwise, this field contains one or more letters: "w" if White can draft and 'b' if Black can draft
+//    If neither side has the ability to draft, this field uses the character "-". Otherwise, this field contains one or more letters: "w" if White can draft and 'b' if Black can draft.
+//    During the draft the active player must be able to draft, and every player who can draft must have a piece in hand (placing the last one ends their draft).
 // 6: Full move number:
 //    The number of the full moves. It starts at 1 and is incremented after Black's move.
 //
@@ -221,6 +223,24 @@ type FenValidationResult = {
 	error?: string;
 };
 
+const PIECE_CODES = 'mgijwnrsfdcaktMGIJWNRSFDCAKT';
+
+const isPieceCode = (token: string) =>
+	token.length === 1 && PIECE_CODES.includes(token);
+
+/** Checks a hand that is known to be made of [piece, count] pairs. */
+function validateHand(hand: string, codes: string): string | null {
+	const seen = new Set<string>();
+	for (let i = 0; i < hand.length; i += 2) {
+		const [code, count] = [hand[i], hand[i + 1]];
+		if (!codes.includes(code)) return 'invalid piece';
+		if (!/^[1-9]$/.test(count)) return 'invalid count';
+		if (seen.has(code)) return 'duplicate piece';
+		seen.add(code);
+	}
+	return null;
+}
+
 export function validateFen(fen: string): FenValidationResult {
 	const parts = fen.split(' ');
 	if (parts.length !== 6)
@@ -250,12 +270,17 @@ export function validateFen(fen: string): FenValidationResult {
 						error: `1st field (piece positions) is invalid [tower size] @(${i + 1}-${fileCount})`,
 					};
 				}
-				if (
-					!towerPieces.every((p) => 'mgijwnrsfdcaktMGIJWNRSFDCAKT'.includes(p))
-				) {
+				if (!towerPieces.every(isPieceCode)) {
 					return {
 						ok: false,
 						error: `1st field (piece positions) is invalid [invalid piece] @(${i + 1}-${fileCount})`,
+					};
+				}
+				// nothing can be stacked on a marshal
+				if (towerPieces.slice(0, -1).some((p) => p.toLowerCase() === 'm')) {
+					return {
+						ok: false,
+						error: `1st field (piece positions) is invalid [buried marshal] @(${i + 1}-${fileCount})`,
 					};
 				}
 			} else {
@@ -268,7 +293,7 @@ export function validateFen(fen: string): FenValidationResult {
 						fileCount += +piece;
 					} else {
 						fileCount++;
-						if (!'mgijwnrsfdcaktMGIJWNRSFDCAKT'.includes(piece)) {
+						if (!isPieceCode(piece)) {
 							return {
 								ok: false,
 								error: `1st field (piece positions) is invalid [invalid piece] @(${i + 1}-${fileCount})`,
@@ -314,37 +339,16 @@ export function validateFen(fen: string): FenValidationResult {
 		};
 	}
 
-	if (whiteHand.length > 1) {
-		for (let i = 0; i < whiteHand.length; i += 2) {
-			if (!'MGIJWNRSFDCAKT'.includes(whiteHand[i])) {
-				return {
-					ok: false,
-					error: `2nd field (hand pieces) is invalid [invalid piece]`,
-				};
-			}
-			if (!Number.isInteger(+whiteHand[i + 1])) {
-				return {
-					ok: false,
-					error: `2nd field (hand pieces) is invalid [invalid count]`,
-				};
-			}
-		}
-	}
-
-	if (blackHand.length > 1) {
-		for (let i = 0; i < blackHand.length; i += 2) {
-			if (!'mgijwnrsfdcakt'.includes(blackHand[i])) {
-				return {
-					ok: false,
-					error: `2nd field (hand pieces) is invalid [invalid piece]`,
-				};
-			}
-			if (!Number.isInteger(+blackHand[i + 1])) {
-				return {
-					ok: false,
-					error: `2nd field (hand pieces) is invalid [invalid count]`,
-				};
-			}
+	for (const [hand, codes] of [
+		[whiteHand, 'MGIJWNRSFDCAKT'],
+		[blackHand, 'mgijwnrsfdcakt'],
+	]) {
+		const error = hand.length > 1 ? validateHand(hand, codes) : null;
+		if (error) {
+			return {
+				ok: false,
+				error: `2nd field (hand pieces) is invalid [${error}]`,
+			};
 		}
 	}
 
@@ -367,6 +371,30 @@ export function validateFen(fen: string): FenValidationResult {
 			ok: false,
 			error: `5th field (drafting availability) is invalid [expected '-', 'w', 'b', or 'wb', received ${drafting}]`,
 		};
+	}
+
+	if (drafting !== '-') {
+		if (!drafting.includes(turn)) {
+			return {
+				ok: false,
+				error: `5th field (drafting availability) is invalid [active player '${turn}' cannot draft]`,
+			};
+		}
+		// a player's last piece always ends their draft, so a drafter with an
+		// empty hand can't occur and would leave the game without a legal move
+		const emptyHanded = [
+			{ color: 'w', hand: whiteHand },
+			{ color: 'b', hand: blackHand },
+		].find(
+			({ color, hand }) =>
+				drafting.includes(color) && (hand === '-' || hand === '')
+		);
+		if (emptyHanded) {
+			return {
+				ok: false,
+				error: `2nd field (hand pieces) is invalid [drafting player '${emptyHanded.color}' has no pieces in hand]`,
+			};
+		}
 	}
 
 	if (!Number.isInteger(+moveNumber)) {

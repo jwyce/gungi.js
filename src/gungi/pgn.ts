@@ -22,6 +22,9 @@
 // (only if they have the piece in their hand they capture the enemy piece and replaces it with their own); this is denoted by a '返'
 // after the last coordinate followed by the piece(s) they are converting (in no particular order). Thus 謀(4-9-2)(5-8-3)返中槍 denotes
 // the tactician converting a major general and a lancer in a tower.
+// If the tower holds identical enemy pieces and only some of them are converted, each converted one is followed by its tier:
+// 謀(5-5-2)(4-6-3)返兵2 converts the soldier on tier 2 and leaves the one on tier 1. Without the tier (as written before v3.6)
+// it's read as the lowest one.
 //
 // If the move captures the enemy marshal, "勝" is appended and the game is over.
 // If the move is a fourfold repetition, "停" is appended and the game is a draw.
@@ -66,7 +69,8 @@ export function encodePGN(history: Move[], opts?: InternalPGNOptions) {
 		}
 	});
 
-	return pgn.replaceAll('  ', ' ').trim();
+	// collapse double spaces, but leave the text of comments alone
+	return pgn.replace(/\{[^}]*\}|  /g, (s) => (s === '  ' ? ' ' : s)).trim();
 }
 
 export type ParsedPGN = {
@@ -82,39 +86,21 @@ export function parsePGN(
 	const comments = new Map<number, string>();
 	const moves: string[] = [];
 
-	let normalized = pgn
-		.split(newline)
-		.join(' ')
-		.replace(/\d+\.+/g, '')
-		.trim();
-
-	while (normalized.length > 0) {
-		normalized = normalized.trim();
-		if (normalized.length === 0) break;
-
-		if (normalized.startsWith('{')) {
-			const endIdx = normalized.indexOf('}');
-			if (endIdx !== -1) {
-				const comment = normalized.slice(1, endIdx).trim();
-				if (moves.length > 0 && comment) {
-					comments.set(moves.length - 1, comment);
-				}
-				normalized = normalized.slice(endIdx + 1);
-				continue;
-			}
+	// Splitting on a capture group puts the comments at the odd indexes. They're
+	// set aside first so that only movetext is normalized.
+	pgn.split(/\{([^}]*)\}/).forEach((text, i) => {
+		if (i % 2 === 1) {
+			if (moves.length > 0 && text) comments.set(moves.length - 1, text);
+			return;
 		}
 
-		const match = normalized.match(/^(\S+)/);
-		if (match) {
-			const move = match[1];
-			if (move && !move.startsWith('{')) {
-				moves.push(move);
-			}
-			normalized = normalized.slice(move.length);
-		} else {
-			break;
-		}
-	}
+		const tokens = text
+			.split(newline)
+			.join(' ')
+			.replace(/\d+\.+/g, '')
+			.split(/\s+/);
+		moves.push(...tokens.filter((t) => t && !t.startsWith('{')));
+	});
 
 	return { moves, comments };
 }

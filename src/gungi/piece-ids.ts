@@ -20,7 +20,8 @@ export function assignPieceIdsWithState(
 ): ParsedFEN {
 	const currentState = parseFEN(currentFen);
 
-	if (!previousState) {
+	// IDs start with the setup mode, so they can't carry over to another one
+	if (!previousState || previousState.mode !== currentState.mode) {
 		return assignCanonicalIds(currentState);
 	}
 
