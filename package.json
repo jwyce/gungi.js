@@ -37,13 +37,14 @@
 		"start": "node dist/index.js",
 		"typecheck": "tsc --noEmit",
 		"check": "pnpm typecheck && pnpm format:check ",
-		"format:check": "prettier --check \"**/*.{ts,tsx}\" --cache",
-		"format": "prettier --list-different --write \"**/*.{ts,tsx}\" --cache",
+		"format:check": "prettier --check \"**/*.{ts,tsx,mjs}\" --cache",
+		"format": "prettier --list-different --write \"**/*.{ts,tsx,mjs}\" --cache",
 		"release": "changeset version",
 		"pub:beta": "pnpm build && pnpm publish --no-git-checks --access public --tag beta",
 		"pub:next": "pnpm build && pnpm publish --no-git-checks --access public --tag next",
 		"pub:release": "pnpm build && pnpm publish --access public",
-		"test": "vitest run"
+		"test": "vitest run",
+		"verify:tla": "node scripts/verify-tla.mjs"
 	},
 	"dependencies": {
 		"picocolors": "^1.1.1"
@@ -62,6 +63,7 @@
 		"@ianvs/prettier-plugin-sort-imports": "^4.4.0",
 		"@types/node": "^22.10.5",
 		"prettier": "^3.4.2",
+		"tla": "0.0.24",
 		"tsup": "^8.3.5",
 		"typescript": "^5.7.2",
 		"vitest": "^2.1.8"
