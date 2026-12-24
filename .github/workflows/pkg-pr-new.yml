@@ -1,0 +1,29 @@
+name: Preview Release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: |
+      github.repository_owner == 'jwyce' &&
+      !startsWith(github.head_ref, 'changeset-release/')
+    name: Publish preview package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+
+      - name: Build package
+        run: pnpm build
+
+      - name: Publish preview to pkg.pr.new
+        run: pnpm dlx pkg-pr-new publish --pnpm --packageManager=pnpm,npm
