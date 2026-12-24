@@ -1,5 +1,6 @@
 import pc from 'picocolors';
 import type { ParsedFEN } from './fen';
+import type { Candidate } from './move_gen';
 import type { PGNOptions } from './pgn';
 import type {
 	Board,
@@ -8,7 +9,7 @@ import type {
 	Move,
 	MoveInput,
 	Piece,
-	SetupMode,
+	PieceType,
 } from './utils';
 import {
 	ADVANCED_POSITION,
@@ -20,10 +21,11 @@ import {
 } from './fen';
 import {
 	inCheck as checkDetection,
+	completeMove,
 	generateArata,
 	generateMovesForSquare,
+	isEscape,
 	isSquareAttacked,
-	wouldBeInCheckAfterMove,
 } from './move_gen';
 import { encodePGN, parsePGN } from './pgn';
 import { assignPieceIdsWithState } from './piece-ids';
@@ -95,12 +97,15 @@ export {
 	isSquareAttacked,
 };
 
+/** Private snapshot of the 81 board squares, immune to caller mutation of `SQUARES`. */
+const BOARD_SQUARES: readonly string[] = [...SQUARES];
+
 /**
  * Finds a move by its SAN, with or without the end-of-game mark. Before v3.6 a
  * partial betrayal of identical pieces didn't name a tier and always converted
  * the lowest match, so a SAN without tiers still means that one.
  */
-function findBySan(moves: Move[], input: string) {
+function findBySan(moves: Candidate[], input: string) {
 	const unmarked = (san: string) => san.replace(/[=#]$/, '');
 	const withoutTiers = (san: string) =>
 		unmarked(san).replace(/返.*$/, (betrayal) => betrayal.replace(/\d/g, ''));
@@ -149,18 +154,43 @@ function isSameMove(a: MoveInput, b: MoveInput) {
 	);
 }
 
+type MoveFilter = {
+	square?: string;
+	arata?: Pick<HandPiece, 'type' | 'color'>;
+};
+
+/**
+ * Where a move comes from: a square, or a piece in hand. Both SANs and move
+ * objects always say so, which spares `move()` from generating the moves of
+ * every other piece. Returns null if no move can match the input.
+ */
+function getOrigin(input: string | MoveInput, turn: Color): MoveFilter | null {
+	const isSan = typeof input === 'string';
+	const drop = isSan
+		? /^新(.)/.exec(input)?.[1]
+		: input.type === 'arata' && input.piece;
+	if (drop) return { arata: { type: drop as PieceType, color: turn } };
+
+	const from = isSan
+		? /^.\((\d-\d)-\d\)/.exec(input)
+		: /^(\d-\d)-\d$/.exec(input.from ?? '');
+	return from && { square: from[1] };
+}
+
 export class Gungi {
 	#board!: Board;
 	#hand!: HandPiece[];
 	#turn!: Color;
 	#moveNumber!: number;
 	#drafting!: Record<Color, boolean>;
-	#mode!: SetupMode;
 
 	#history: Move[] = [];
 	// the state before each move in #history, so undo restores piece IDs exactly
 	#undoStates: ParsedFEN[] = [];
 	#state: ParsedFEN | null = null;
+	// derived from #state, which is only ever replaced, never changed in place
+	#fen: string | null = null;
+	#canEscape: boolean | null = null;
 	#comments: Map<string, string> = new Map();
 
 	#initPosition: string;
@@ -171,8 +201,9 @@ export class Gungi {
 		this.#turn = state.turn;
 		this.#moveNumber = state.moveNumber;
 		this.#drafting = state.drafting;
-		this.#mode = state.mode;
 		this.#state = state;
+		this.#fen = null;
+		this.#canEscape = null;
 	}
 
 	/** Starts a new game from the FEN. An invalid FEN leaves the game as it was. */
@@ -250,14 +281,7 @@ export class Gungi {
 	}
 
 	fen() {
-		return encodeFEN({
-			board: this.#board,
-			hand: this.#hand,
-			turn: this.#turn,
-			mode: this.#mode,
-			drafting: this.#drafting,
-			moveNumber: this.#moveNumber,
-		});
+		return (this.#fen ??= encodeFEN(this.#state!));
 	}
 
 	get(square: string) {
@@ -293,74 +317,45 @@ export class Gungi {
 		// A position is the board, both hands and the side to move (the first
 		// three FEN fields), counted over the position before every move plus
 		// the current one. Hands only shrink, so draft positions never recur.
-		const positionKey = (fen: string) => fen.split(' ').slice(0, 3).join(' ');
-		const positions = this.#history.map((move) => positionKey(move.before));
-		positions.push(positionKey(this.fen()));
-
-		const counts = new Map<string, number>();
-		for (const key of positions) {
-			const n = (counts.get(key) ?? 0) + 1;
-			if (n >= 4) return true;
-			counts.set(key, n);
+		// No move can follow a fourth occurrence, so only the current position
+		// can be one.
+		const position = this.fen().split(' ', 3).join(' ') + ' ';
+		let count = 1;
+		for (const move of this.#history) {
+			if (move.before.startsWith(position)) count++;
 		}
-		return false;
+		return count >= 4;
 	}
 
-	#hasNoLegalMoves(): boolean {
-		const fen = this.fen();
-		if (this.inDraft()) {
-			return this.#hand.every((hp) => generateArata(hp, fen).length === 0);
-		}
-
-		for (const sq of SQUARES) {
-			if (generateMovesForSquare(sq, fen).length > 0) return false;
-		}
-		for (const hp of this.#hand) {
-			if (generateArata(hp, fen).length > 0) return false;
-		}
-		return true;
-	}
-
+	/** Without one it's checkmate or stalemate, depending on `inCheck()`. */
 	#hasEscapingMove(): boolean {
-		const fen = this.fen();
+		return (this.#canEscape ??= this.#findEscapingMove());
+	}
 
-		for (const sq of SQUARES) {
-			const moves = generateMovesForSquare(sq, fen);
-			for (const move of moves) {
-				// capturing the enemy marshal ends the game, so it always escapes
-				const capturesMarshal = move.captured?.some(
-					(p) => p.type === piece.marshal
-				);
-				if (capturesMarshal || !wouldBeInCheckAfterMove(move)) return true;
-			}
-		}
-
-		// arata never captures, so only the check-escape condition applies
-		for (const hp of this.#hand) {
-			const moves = generateArata(hp, fen);
-			for (const move of moves) {
-				if (!wouldBeInCheckAfterMove(move)) return true;
-			}
-		}
-
-		return false;
+	#findEscapingMove(): boolean {
+		const state = this.#state!;
+		const escapes = (move: Candidate) => isEscape(move, state.board);
+		return (
+			SQUARES.some((sq) => generateMovesForSquare(sq, state).some(escapes)) ||
+			state.hand.some((hp) => generateArata(hp, state).some(escapes))
+		);
 	}
 
 	inCheck(color?: Color): boolean {
 		const c = color ?? this.turn();
-		return checkDetection(c, this.fen());
+		return checkDetection(c, this.#board);
 	}
 
 	isCheckmate(): boolean {
 		if (this.inDraft()) return false;
 		if (isGameOver(this.#board)) return false;
-		return this.inCheck() && !this.#hasEscapingMove();
+		return !this.#hasEscapingMove() && this.inCheck();
 	}
 
 	isStalemate(): boolean {
 		if (this.inDraft()) return false;
 		if (isGameOver(this.#board)) return false;
-		return !this.inCheck() && !this.#hasEscapingMove();
+		return !this.#hasEscapingMove() && !this.inCheck();
 	}
 
 	isInsufficientMaterial(): boolean {
@@ -425,18 +420,20 @@ export class Gungi {
 	}
 
 	move(move: string | MoveInput) {
-		const moves = this.moves({ verbose: true }) as Move[];
-		const found =
+		const origin = this.isGameOver() ? null : getOrigin(move, this.#turn);
+		const candidates = origin ? this.#generateMoves(origin) : [];
+		const candidate =
 			typeof move === 'string'
-				? findBySan(moves, move)
-				: moves.find((m) => isSameMove(m, move));
-		if (!found) {
+				? findBySan(candidates, move)
+				: candidates.find((m) => isSameMove(m, move));
+		if (!candidate) {
 			const input =
 				typeof move === 'string' ? move : (move.san ?? JSON.stringify(move));
 			throw new Error(`Illegal move: ${input}`);
 		}
 
 		const before = this.#state!;
+		const found = completeMove(candidate, before, this.fen());
 		// throws if the resulting position is invalid, before anything is recorded
 		this.#setState(assignPieceIdsWithState(found.after, before, found));
 		this.#history.push(found);
@@ -461,17 +458,19 @@ export class Gungi {
 
 	moves(opts?: { square?: string; arata?: HandPiece; verbose?: boolean }) {
 		const moves = this.isGameOver() ? [] : this.#generateMoves(opts);
-		return opts?.verbose ? moves : moves.map((move) => move.san);
+		return opts?.verbose
+			? moves.map((move) => completeMove(move, this.#state!, this.fen()))
+			: moves.map((move) => move.san);
 	}
 
 	/** A filter only ever narrows down the full list of legal moves. */
-	#generateMoves(filter?: { square?: string; arata?: HandPiece }): Move[] {
-		const fen = this.fen();
+	#generateMoves(filter?: MoveFilter): Candidate[] {
+		const state = this.#state!;
 		const { square, arata } = filter ?? {};
 
 		if (square) {
 			// the draft only places pieces
-			return this.inDraft() ? [] : generateMovesForSquare(square, fen);
+			return this.inDraft() ? [] : generateMovesForSquare(square, state);
 		}
 
 		if (arata) {
@@ -479,14 +478,16 @@ export class Gungi {
 				(hp) =>
 					hp.type === arata.type && hp.color === arata.color && hp.count > 0
 			);
-			return held ? generateArata(held, fen) : [];
+			return held ? generateArata(held, state) : [];
 		}
 
 		return [
 			...(this.inDraft()
 				? []
-				: SQUARES.flatMap((square) => generateMovesForSquare(square, fen))),
-			...this.#hand.flatMap((hp) => generateArata(hp, fen)),
+				: BOARD_SQUARES.flatMap((square) =>
+						generateMovesForSquare(square, state)
+					)),
+			...this.#hand.flatMap((hp) => generateArata(hp, state)),
 		];
 	}
 

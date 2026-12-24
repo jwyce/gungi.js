@@ -250,84 +250,32 @@ export const cloneMove = (move: Move): Move => ({
 	...(move.captured && { captured: move.captured.map((p) => ({ ...p })) }),
 });
 
+/** Takes one of each piece out of the hand, in place. */
 export function updateHand(
-	pieces: Piece[],
-	hand: HandPiece[],
-	oppositeColor = false
-): HandPiece[] {
-	pieces.forEach((p) => {
-		const c = oppositeColor ? (p.color === 'b' ? 'w' : 'b') : p.color;
-		const hp = hand.find((h) => h.type === p.type && h.color === c);
-		const hpi = hand.findIndex((h) => h.type === p.type && h.color === c);
-
-		if (hp) {
-			hp.count--;
-			if (hp.count === 0) hand.splice(hpi, 1);
-		}
-	});
-
-	return hand;
-}
-
-export function convert(
-	square: string,
-	pieces: Piece[],
-	board: (Piece | null)[][][]
+	pieces: Pick<Piece, 'type' | 'color'>[],
+	hand: HandPiece[]
 ) {
-	const [rank, file] = square.split('-').map(Number);
-	const tower = get(square, board);
-	if (!tower) return;
-
-	board[rank - 1][9 - file] = tower.map((piece) => {
-		const p = pieces.find((p) => JSON.stringify(p) === JSON.stringify(piece));
-		if (p) {
-			piece.color = piece.color === 'b' ? 'w' : 'b';
-		}
-		return piece;
-	});
-}
-
-export function remove(
-	square: string,
-	pieces: Piece[],
-	board: (Piece | null)[][][]
-) {
-	const [rank, file] = square.split('-').map(Number);
-	const tower = get(square, board);
-	if (!tower) return;
-
-	const newTower = tower.filter(
-		(piece) => !pieces.some((p) => JSON.stringify(p) === JSON.stringify(piece))
-	);
-
-	if (newTower.length === 0) board[rank - 1][9 - file] = [null];
-	else board[rank - 1][9 - file] = newTower;
-}
-
-export function removeTop(square: string, board: (Piece | null)[][][]) {
-	const [rank, file] = square.split('-').map(Number);
-	const tower = get(square, board);
-	if (!tower) return;
-
-	tower.pop();
-	if (tower.length === 0) board[rank - 1][9 - file] = [null];
-}
-
-export function put(piece: Piece, board: (Piece | null)[][][]) {
-	const [rank, file] = piece.square.split('-').map(Number);
-	const occupied = board[rank - 1][9 - file];
-
-	if (!occupied[0]) board[rank - 1][9 - file] = [piece];
-	else board[rank - 1][9 - file].push(piece);
+	for (const p of pieces) {
+		const i = hand.findIndex((h) => h.type === p.type && h.color === p.color);
+		if (i !== -1 && --hand[i].count === 0) hand.splice(i, 1);
+	}
 }
 
 export function getTop(square: string, board: (Piece | null)[][][]) {
-	const tower = get(square, board);
-	return tower ? tower.at(-1)! : undefined;
+	return get(square, board)?.at(-1);
 }
 
 export function get(square: string, board: (Piece | null)[][][]) {
 	const [rank, file] = square.split('-').map(Number);
+	return towerAt(rank, file, board);
+}
+
+/** `getTop` for numeric coordinates, which saves hot loops parsing squares. */
+export function topAt(rank: number, file: number, board: Board) {
+	return towerAt(rank, file, board)?.at(-1);
+}
+
+export function towerAt(rank: number, file: number, board: Board) {
 	if (rank < 1 || rank > 9 || file < 1 || file > 9) return undefined;
 
 	const s = board[rank - 1][9 - file];

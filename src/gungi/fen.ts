@@ -57,14 +57,13 @@ import {
 	Color,
 	createHandPieceFromFenCode,
 	createPieceFromFenCode,
+	FEN_CODES,
 	HandPiece,
 	Piece,
 	PieceCode,
-	pieceToFenCode,
 	setupCodeToMode,
 	SetupMode,
 	setupModeToCode,
-	symbolToName,
 } from './utils';
 
 export const INTRO_POSITION =
@@ -158,64 +157,49 @@ export function parseFEN(fen: string): ParsedFEN {
 	};
 }
 
+const BLACK_CODES: Record<Piece['type'], string> = { ...FEN_CODES };
+const WHITE_CODES: Record<Piece['type'], string> = Object.fromEntries(
+	Object.entries(BLACK_CODES).map(([k, v]) => [k, v.toUpperCase()])
+) as Record<Piece['type'], string>;
+
+const pieceCode = ({ type, color }: Piece | HandPiece) =>
+	color === 'w' ? WHITE_CODES[type] : BLACK_CODES[type];
+
+const encodeHand = (hand: HandPiece[], color: Color) =>
+	hand
+		.filter((p) => p.color === color)
+		.map((p) => `${pieceCode(p)}${p.count}`)
+		.join('') || '-';
+
 export function encodeFEN(fen: ParsedFEN) {
-	let placement = '';
-	let emptyCount = 0;
+	const placement = fen.board
+		.map((rank) => {
+			let encoded = '';
+			let emptyCount = 0;
+			for (const tower of rank) {
+				if (!tower[0]) {
+					emptyCount++;
+					continue;
+				}
 
-	for (let file = 0; file < 9; file++) {
-		for (let rank = 0; rank < 9; rank++) {
-			const square = fen.board[file][rank];
-			if (!square[0]) {
-				emptyCount++;
-				continue;
-			}
-
-			if (emptyCount) {
-				placement += emptyCount;
+				if (emptyCount) encoded += emptyCount;
 				emptyCount = 0;
+				encoded +=
+					tower.length > 1
+						? `|${tower.map((p) => p && pieceCode(p)).join(':')}|`
+						: pieceCode(tower[0]);
 			}
+			return emptyCount ? encoded + emptyCount : encoded;
+		})
+		.join('/');
 
-			if (square.length > 1) {
-				placement +=
-					'|' +
-					square
-						.map((p) => {
-							if (!p) return null;
-							const piece = pieceToFenCode[symbolToName[p.type]];
-							return p.color === 'w' ? piece.toUpperCase() : piece;
-						})
-						.join(':') +
-					'|';
-			} else {
-				const { type, color } = square[0];
-				const piece = pieceToFenCode[symbolToName[type]];
-				placement += color === 'w' ? piece.toUpperCase() : piece;
-			}
-		}
-
-		placement += emptyCount ? `${emptyCount}/` : '/';
-		emptyCount = 0;
-	}
-
-	let hand = '';
-	const whiteHand = fen.hand.filter((p) => p.color === 'w');
-	const blackHand = fen.hand.filter((p) => p.color === 'b');
-	whiteHand.forEach((p) => {
-		const piece = pieceToFenCode[symbolToName[p.type]];
-		hand += `${p.color === 'w' ? piece.toUpperCase() : piece}${p.count}`;
-	});
-	hand += whiteHand.length > 0 ? '/' : '-/';
-	blackHand.forEach((p) => {
-		const piece = pieceToFenCode[symbolToName[p.type]];
-		hand += `${p.color === 'w' ? piece.toUpperCase() : piece}${p.count}`;
-	});
-	hand += blackHand.length > 0 ? '' : '-';
+	const hands = `${encodeHand(fen.hand, 'w')}/${encodeHand(fen.hand, 'b')}`;
 
 	const draftKeys = Object.keys(fen.drafting).filter(
 		(key) => fen.drafting[key as Color]
 	);
 
-	return `${placement.slice(0, -1)} ${hand} ${fen.turn} ${setupModeToCode[fen.mode]} ${draftKeys.length > 0 ? draftKeys.join('') : '-'} ${fen.moveNumber}`;
+	return `${placement} ${hands} ${fen.turn} ${setupModeToCode[fen.mode]} ${draftKeys.length > 0 ? draftKeys.join('') : '-'} ${fen.moveNumber}`;
 }
 
 type FenValidationResult = {
