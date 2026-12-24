@@ -1,16 +1,29 @@
+import type { ParsedFEN } from './fen';
 import type { Board, Color, HandPiece, Move, Piece, PieceType } from './utils';
-import { encodeFEN, parseFEN } from './fen';
+import { encodeFEN } from './fen';
 import {
-	convert,
 	get,
 	getTop,
 	piece as pieceType,
-	put,
-	remove,
-	removeTop,
-	SQUARES,
+	topAt,
+	towerAt,
 	updateHand,
 } from './utils';
+
+/**
+ * A legal move without the positions around it. Encoding the resulting FEN is
+ * the expensive part of a move, so it's left to `completeMove` for the moves
+ * that are actually returned or played.
+ */
+export type Candidate = Omit<Move, 'before' | 'after'>;
+
+type Coordinates = [rank: number, file: number];
+
+const LEAP_PIECES: PieceType[] = [
+	pieceType.cannon,
+	pieceType.musketeer,
+	pieceType.archer,
+];
 
 export const dirs = [
 	[-1, 1],
@@ -42,43 +55,41 @@ export const pieceProbes: Record<PieceType, (number[] | number)[]> = {
 
 function getAvailableSquares(
 	dir: [number, number],
-	start: [number, number],
-	origin: [number, number],
+	start: Coordinates,
+	origin: Coordinates,
+	originPiece: Piece,
 	length: number,
-	board: (Piece | null)[][][]
+	board: Board
 ) {
 	const [y, x] = start;
 	const [py, px] = origin;
 	const [dy, dx] = dir;
-	const originPiece = getTop(`${py}-${px}`, board)!;
-
-	if (
+	const isDiagonalArcher =
 		originPiece.type === pieceType.archer &&
 		Math.abs(dy) === 1 &&
-		Math.abs(dx) === 1
-	) {
-		const wing = getTop(`${py + dy}-${px + dx}`, board);
+		Math.abs(dx) === 1;
+
+	if (isDiagonalArcher) {
+		const wing = topAt(py + dy, px + dx, board);
 		if (wing && wing.tier > originPiece.tier) {
 			return [];
 		}
 	}
 
-	const availableSquares: string[] = [];
+	const availableSquares: Coordinates[] = [];
 
 	// first probe in the reverse direction until origin is reached to see if there are any pieces in the way
 	const reverse = { x, y };
+	const side = originPiece.color === 'b' ? -1 : 1;
 	while (reverse.x !== px || reverse.y !== py) {
 		reverse.x -= dx;
 		reverse.y -= dy;
-		const piece = getTop(`${reverse.y}-${reverse.x}`, board);
+		const piece = topAt(reverse.y, reverse.x, board);
 		if (piece && piece.tier > originPiece.tier) {
 			return [];
 		}
 
-		const side = originPiece.color === 'b' ? -1 : 1;
-		const below = getTop(`${reverse.y + side}-${reverse.x}`, board);
-
-		if (below && below.square === `${py}-${px}`) break;
+		if (reverse.y + side === py && reverse.x === px) break;
 	}
 
 	// then probe in the forward direction to see if there are any pieces in the way
@@ -89,27 +100,18 @@ function getAvailableSquares(
 
 		// the straight line to a diagonal archer target also crosses the square
 		// diagonally behind it, e.g. (±2,2) on the way to (±2,3)
-		if (
-			originPiece.type === pieceType.archer &&
-			Math.abs(dy) === 1 &&
-			Math.abs(dx) === 1
-		) {
-			const crossed = getTop(`${forward.y - dy}-${forward.x}`, board);
+		if (isDiagonalArcher) {
+			const crossed = topAt(forward.y - dy, forward.x, board);
 			if (crossed && crossed.tier > originPiece.tier) break;
 		}
 
-		const piece = getTop(`${forward.y}-${forward.x}`, board);
+		const piece = topAt(forward.y, forward.x, board);
 		if (piece && piece.tier > originPiece.tier) break;
 
-		availableSquares.push(`${forward.y}-${forward.x}`);
+		availableSquares.push([forward.y, forward.x]);
 
-		const leapPieces = [
-			pieceType.cannon,
-			pieceType.musketeer,
-			pieceType.archer,
-		];
 		if (piece) {
-			if (!leapPieces.includes(originPiece.type)) break;
+			if (!LEAP_PIECES.includes(originPiece.type)) break;
 
 			const movingForward = originPiece.color === 'w' ? dy < 0 : dy > 0;
 			if (!movingForward) break;
@@ -123,15 +125,11 @@ function getAvailableSquares(
 	return availableSquares;
 }
 
-export function generateMovesForSquare(square: string, fen: string) {
-	const { board, turn, mode, hand } = parseFEN(fen);
-	const piece = getTop(square, board);
-	if (!piece || turn !== piece.color) return [];
+/** Every square that `piece`, on top of the tower at `origin`, can reach. */
+function getReachableSquares(piece: Piece, origin: Coordinates, board: Board) {
+	const [py, px] = origin;
 
-	const [py, px] = square.split('-').map(Number);
-
-	const probes = pieceProbes[piece.type];
-	const squares = probes.flatMap((probe, i) => {
+	return pieceProbes[piece.type].flatMap((probe, i) => {
 		const pval = typeof probe === 'number' ? probe : probe[0];
 		const pcarry = typeof probe === 'number' ? 1 : probe[1];
 		if (pval < 1) return [];
@@ -142,27 +140,38 @@ export function generateMovesForSquare(square: string, fen: string) {
 			dx *= -1;
 		}
 
-		const [y, x] =
+		const start: Coordinates =
 			pval === Infinity ? [py + dy, px + dx] : [py + pval * dy, px + dx];
 		const length = pval === Infinity ? Infinity : piece.tier + pcarry - 1;
 
-		return getAvailableSquares([dy, dx], [y, x], [py, px], length, board);
+		return getAvailableSquares([dy, dx], start, origin, piece, length, board);
 	});
+}
 
-	return squares.reduce((acc, s) => {
-		const p = getTop(s, board);
-		const t = get(s, board);
+export function generateMovesForSquare(
+	square: string,
+	{ board, turn, mode, hand }: ParsedFEN
+): Candidate[] {
+	const piece = getTop(square, board);
+	if (!piece || turn !== piece.color) return [];
 
-		const maxTier = mode === 'advanced' ? 3 : 2;
-		const marshalCanStack = ['advanced', 'intermediate'].includes(mode);
+	const [py, px] = square.split('-').map(Number);
+	const maxTier = mode === 'advanced' ? 3 : 2;
+	const marshalCanStack = ['advanced', 'intermediate'].includes(mode);
+
+	const acc: Candidate[] = [];
+	for (const [rank, file] of getReachableSquares(piece, [py, px], board)) {
+		const s = `${rank}-${file}`;
+		const t = towerAt(rank, file, board);
+		const p = t?.at(-1);
 
 		if (!p || !t) {
-			acc.push(createMove(piece, `${s}-1`, fen, 'route'));
+			acc.push(createCandidate(piece, `${s}-1`, 'route'));
 		} else {
 			// tsuke
 			if (p.tier < maxTier && p.type !== pieceType.marshal) {
 				if (piece.type !== pieceType.marshal || marshalCanStack) {
-					acc.push(createMove(piece, `${s}-${p.tier + 1}`, fen, 'tsuke'));
+					acc.push(createCandidate(piece, `${s}-${p.tier + 1}`, 'tsuke'));
 				}
 
 				// betrayal
@@ -173,7 +182,7 @@ export function generateMovesForSquare(square: string, fen: string) {
 					const combos = getBetrayalCombos(t, hand, piece.color);
 					acc.push(
 						...combos.map((combo) =>
-							createMove(piece, `${s}-${p.tier + 1}`, fen, 'betray', combo, {
+							createCandidate(piece, `${s}-${p.tier + 1}`, 'betray', combo, {
 								tower: t,
 							})
 						)
@@ -186,17 +195,19 @@ export function generateMovesForSquare(square: string, fen: string) {
 				const newTier = t.filter((p) => p.color === piece.color).length + 1;
 				const captured = t.filter((p) => p.color !== piece.color);
 				acc.push(
-					createMove(piece, `${s}-${newTier}`, fen, 'capture', captured)
+					createCandidate(piece, `${s}-${newTier}`, 'capture', captured)
 				);
 			}
 		}
+	}
 
-		return acc;
-	}, [] as Move[]);
+	return acc;
 }
 
-export function generateArata(piece: HandPiece, fen: string) {
-	const { board, turn, mode, hand, drafting } = parseFEN(fen);
+export function generateArata(
+	piece: HandPiece,
+	{ board, turn, mode, hand, drafting }: ParsedFEN
+): Candidate[] {
 	if (!piece || turn !== piece.color) return [];
 	const isMarshalPlaced = !hand.some(
 		(p) => p.type === pieceType.marshal && p.color === piece.color
@@ -220,10 +231,8 @@ export function generateArata(piece: HandPiece, fen: string) {
 			piece.color === 'b' ? rank <= end : rank >= end;
 			rank += step
 		) {
-			const tops = Array.from({ length: 9 }).map((_, i) =>
-				getTop(`${rank}-${i + 1}`, board)
-			);
-			if (tops.some((p) => p && p.color === piece.color)) {
+			// the tower's top piece decides who holds it
+			if (board[rank - 1].some((t) => t.at(-1)?.color === piece.color)) {
 				ranks.push(...maybe, rank);
 				maybe = [];
 			} else {
@@ -236,8 +245,20 @@ export function generateArata(piece: HandPiece, fen: string) {
 		Array.from({ length: 9 }, (_, i) => `${rank}-${i + 1}`)
 	);
 
+	// the dropped tactician leaves the hand before betrayal is paid for
+	const handAfterDrop = hand.map((h) =>
+		h.type === piece.type && h.color === piece.color
+			? { ...h, count: h.count - 1 }
+			: h
+	);
+	const playerHandCount = hand
+		.filter((h) => h.color === piece.color)
+		.reduce((sum, h) => sum + h.count, 0);
+	const isLastPiece = playerHandCount === 1;
+
 	return squares.reduce((acc, s) => {
-		const p = getTop(s, board);
+		const tower = get(s, board);
+		const p = tower?.at(-1);
 		const arata = {
 			type: piece.type,
 			color: piece.color,
@@ -253,45 +274,34 @@ export function generateArata(piece: HandPiece, fen: string) {
 				p.type !== pieceType.marshal)
 		) {
 			const t = (p?.tier ?? 0) + 1;
-			const tower = get(s, board);
-			// the dropped tactician leaves the hand before betrayal is paid for
-			const handAfterDrop = hand.map((h) =>
-				h.type === piece.type && h.color === piece.color
-					? { ...h, count: h.count - 1 }
-					: h
-			);
 			// betrayal is a main-game action; the draft only places pieces
 			const betrayalCombos =
 				piece.type === pieceType.tactician && tower && !isDraft
 					? getBetrayalCombos(tower, handAfterDrop, piece.color)
 					: [];
-			const playerHandCount = hand
-				.filter((h) => h.color === piece.color)
-				.reduce((sum, h) => sum + h.count, 0);
-			const isLastPiece = playerHandCount === 1;
 
 			if (drafting[piece.color]) {
 				// If only 1 piece left, must end draft - no option to continue
 				if (!isLastPiece) {
-					acc.push(createMove(arata, `${s}-${t}`, fen, 'arata'));
+					acc.push(createCandidate(arata, `${s}-${t}`, 'arata'));
 				}
 				acc.push(
-					createMove(arata, `${s}-${t}`, fen, 'arata', [], {
+					createCandidate(arata, `${s}-${t}`, 'arata', [], {
 						draftFinished: true,
 					})
 				);
 			} else {
-				acc.push(createMove(arata, `${s}-${t}`, fen, 'arata'));
+				acc.push(createCandidate(arata, `${s}-${t}`, 'arata'));
 				acc.push(
 					...betrayalCombos.map((combo) =>
-						createMove(arata, `${s}-${t}`, fen, 'arata', combo, { tower })
+						createCandidate(arata, `${s}-${t}`, 'arata', combo, { tower })
 					)
 				);
 			}
 		}
 
 		return acc;
-	}, [] as Move[]);
+	}, [] as Candidate[]);
 }
 
 /**
@@ -311,14 +321,13 @@ function betrayedPieces(betrayed: Piece[], tower: Piece[] = []) {
 		.join('');
 }
 
-function createMove(
+function createCandidate(
 	piece: Piece,
 	to: string,
-	fen: string,
 	type: Move['type'],
 	captured?: Piece[],
 	{ draftFinished, tower }: { draftFinished?: boolean; tower?: Piece[] } = {}
-) {
+): Candidate {
 	const from = piece.tier !== 0 ? `(${piece.square}-${piece.tier})` : '';
 	const toTier = +(to.split('-').at(-1) ?? 0);
 	const arata = type === 'arata' ? '新' : '';
@@ -330,59 +339,95 @@ function createMove(
 			? `返${betrayedPieces(captured ?? [], tower)}`
 			: '';
 	const draftDone = draftFinished ? '終' : '';
+	const gameOver = capturesMarshal(captured) ? '#' : '';
 
-	const move: Move = {
+	return {
 		piece: piece.type,
 		color: piece.color,
 		from: from.slice(1, -1),
 		to,
 		type,
-		san: `${arata}${piece.type}${from}${capture}(${to})${betray || tsuke}${draftDone}`,
-		before: fen,
-		after: '',
+		san: `${arata}${piece.type}${from}${capture}(${to})${betray || tsuke}${draftDone}${gameOver}`,
 		draftFinished,
 		captured,
 	};
-
-	const { after, gameOverSAN } = makeMove(move, move.before);
-	move.after = after;
-	move.san += gameOverSAN;
-
-	return move;
 }
 
-function makeMove(move: Move, fen: string) {
-	let { board, hand, mode, turn, drafting, moveNumber } = parseFEN(fen);
-	const [rank, file, tier] = move.to.split('-');
-	const to = {
-		type: move.piece,
-		color: move.color,
-		square: `${rank}-${file}`,
-		tier: +tier,
-	};
+const capturesMarshal = (captured?: Piece[]) =>
+	captured?.some((p) => p.type === pieceType.marshal) ?? false;
 
-	if (move.type === 'route' || move.type === 'tsuke') {
-		removeTop(move.from!, board);
-	} else if (move.type === 'capture') {
-		removeTop(move.from!, board);
-		remove(`${rank}-${file}`, move.captured!, board);
-	} else if (move.type === 'betray') {
-		removeTop(move.from!, board);
-		convert(`${rank}-${file}`, move.captured!, board);
-		updateHand(move.captured!, hand, true);
-	} else if (move.type === 'arata') {
-		updateHand([to], hand);
-		if (move.captured?.length) {
-			convert(`${rank}-${file}`, move.captured, board);
-			updateHand(move.captured, hand, true);
-		}
+/** Adds the FENs before and after the move. `before` must encode `state`. */
+export function completeMove(
+	candidate: Candidate,
+	state: ParsedFEN,
+	before: string
+): Move {
+	return {
+		piece: candidate.piece,
+		color: candidate.color,
+		from: candidate.from,
+		to: candidate.to,
+		type: candidate.type,
+		san: candidate.san,
+		before,
+		after: encodeFEN(stateAfter(candidate, state)),
+		draftFinished: candidate.draftFinished,
+		// detached from the state, whose pieces also carry IDs
+		captured: candidate.captured?.map(({ square, tier, type, color }) => ({
+			square,
+			tier,
+			type,
+			color,
+		})),
+	};
+}
+
+/** Plays a move on a copy of the board. Only the changed towers are new. */
+function boardAfter(move: Candidate, board: Board): Board {
+	const next = board.map((rank) => [...rank]);
+
+	if (move.from) {
+		const [rank, file] = move.from.split('-').map(Number);
+		const left = next[rank - 1][9 - file].slice(0, -1);
+		next[rank - 1][9 - file] = left.length > 0 ? left : [null];
+	}
+
+	const [rank, file, tier] = move.to.split('-').map(Number);
+	const isCaptured = (p: Piece) =>
+		move.captured?.some((c) => c.tier === p.tier) ?? false;
+	const tower = towerAt(rank, file, next) ?? [];
+	// a capture removes the pieces, a betrayal converts them
+	const below =
+		move.type === 'capture'
+			? tower.filter((p) => !isCaptured(p))
+			: tower.map((p) => (isCaptured(p) ? { ...p, color: move.color } : p));
+
+	next[rank - 1][9 - file] = [
+		...below,
+		{ square: `${rank}-${file}`, tier, type: move.piece, color: move.color },
+	];
+	return next;
+}
+
+function stateAfter(move: Candidate, state: ParsedFEN): ParsedFEN {
+	let { turn, moveNumber } = state;
+	const hand = state.hand.map((hp) => ({ ...hp }));
+	const drafting = { ...state.drafting };
+
+	if (move.type === 'arata') {
+		updateHand([{ type: move.piece, color: move.color }], hand);
 		if (move.draftFinished) {
 			drafting[move.color] = false;
 			if (move.color === 'b') drafting.w = false;
 		}
 	}
-
-	put(to, board);
+	// converted pieces are paid for from the player's hand
+	if (move.type !== 'capture' && move.captured) {
+		updateHand(
+			move.captured.map(({ type }) => ({ type, color: move.color })),
+			hand
+		);
+	}
 
 	if (turn === 'b' && (drafting.w || !drafting.b)) moveNumber++;
 	if (turn === 'w' && !drafting.b && !drafting.w && move.draftFinished)
@@ -400,13 +445,13 @@ function makeMove(move: Move, fen: string) {
 		}
 	}
 
-	let gameOverSAN = '';
-	if (move.captured?.some((p) => p.type === pieceType.marshal))
-		gameOverSAN = '#';
-
 	return {
-		after: encodeFEN({ board, hand, mode, turn, drafting, moveNumber }),
-		gameOverSAN,
+		board: boardAfter(move, state.board),
+		hand,
+		mode: state.mode,
+		turn,
+		drafting,
+		moveNumber,
 	};
 }
 
@@ -456,68 +501,49 @@ function getBetrayalCombos(
 	return canReplaceAll ? generateCombinations(enemies) : [];
 }
 
-function getAttackedSquares(square: string, board: Board): string[] {
-	const piece = getTop(square, board);
-	if (!piece) return [];
-
-	const [py, px] = square.split('-').map(Number);
-	const probes = pieceProbes[piece.type];
-
-	return probes.flatMap((probe, i) => {
-		const pval = typeof probe === 'number' ? probe : probe[0];
-		const pcarry = typeof probe === 'number' ? 1 : probe[1];
-		if (pval < 1) return [];
-
-		let [dy, dx] = dirs[i];
-		if (piece.color === 'b') {
-			dy *= -1;
-			dx *= -1;
-		}
-
-		const [y, x] =
-			pval === Infinity ? [py + dy, px + dx] : [py + pval * dy, px + dx];
-		const length = pval === Infinity ? Infinity : piece.tier + pcarry - 1;
-
-		return getAvailableSquares([dy, dx], [y, x], [py, px], length, board);
-	});
-}
-
 export function isSquareAttacked(
 	square: string,
 	byColor: Color,
 	board: Board
 ): boolean {
 	const [targetRank, targetFile] = square.split('-').map(Number);
-	const targetSquare = `${targetRank}-${targetFile}`;
 
-	for (const sq of SQUARES) {
-		const piece = getTop(sq, board);
-		if (!piece || piece.color !== byColor) continue;
+	for (let rank = 1; rank <= 9; rank++) {
+		for (let file = 9; file >= 1; file--) {
+			const piece = topAt(rank, file, board);
+			if (!piece || piece.color !== byColor) continue;
 
-		const attackedSquares = getAttackedSquares(sq, board);
-		if (attackedSquares.some((s) => s.startsWith(targetSquare))) {
-			return true;
+			const attacked = getReachableSquares(piece, [rank, file], board);
+			if (attacked.some(([r, f]) => r === targetRank && f === targetFile)) {
+				return true;
+			}
 		}
 	}
 
 	return false;
 }
 
-export function inCheck(color: Color, fen: string): boolean {
-	const { board } = parseFEN(fen);
+export function inCheck(color: Color, board: Board): boolean {
 	const oppositeColor = color === 'w' ? 'b' : 'w';
 
 	// Find marshal position
-	for (const sq of SQUARES) {
-		const piece = getTop(sq, board);
-		if (piece?.type === pieceType.marshal && piece.color === color) {
-			return isSquareAttacked(sq, oppositeColor, board);
+	for (let rank = 1; rank <= 9; rank++) {
+		for (let file = 9; file >= 1; file--) {
+			const piece = topAt(rank, file, board);
+			if (piece?.type === pieceType.marshal && piece.color === color) {
+				return isSquareAttacked(`${rank}-${file}`, oppositeColor, board);
+			}
 		}
 	}
 
 	return false; // Marshal not found (already captured)
 }
 
-export function wouldBeInCheckAfterMove(move: Move): boolean {
-	return inCheck(move.color, move.after);
+/** Whether the player who makes this move isn't in check afterwards. */
+export function isEscape(move: Candidate, board: Board): boolean {
+	// capturing the enemy marshal ends the game, so it always escapes
+	return (
+		capturesMarshal(move.captured) ||
+		!inCheck(move.color, boardAfter(move, board))
+	);
 }
