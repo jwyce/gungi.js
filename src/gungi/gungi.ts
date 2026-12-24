@@ -97,6 +97,9 @@ export {
 	isSquareAttacked,
 };
 
+/** Private snapshot of the 81 board squares, immune to caller mutation of `SQUARES`. */
+const BOARD_SQUARES: readonly string[] = [...SQUARES];
+
 /**
  * Finds a move by its SAN, with or without the end-of-game mark. Before v3.6 a
  * partial betrayal of identical pieces didn't name a tier and always converted
@@ -481,7 +484,9 @@ export class Gungi {
 		return [
 			...(this.inDraft()
 				? []
-				: SQUARES.flatMap((square) => generateMovesForSquare(square, state))),
+				: BOARD_SQUARES.flatMap((square) =>
+						generateMovesForSquare(square, state)
+					)),
 			...this.#hand.flatMap((hp) => generateArata(hp, state)),
 		];
 	}

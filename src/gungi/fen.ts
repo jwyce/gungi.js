@@ -157,8 +157,13 @@ export function parseFEN(fen: string): ParsedFEN {
 	};
 }
 
+const BLACK_CODES: Record<Piece['type'], string> = { ...FEN_CODES };
+const WHITE_CODES: Record<Piece['type'], string> = Object.fromEntries(
+	Object.entries(BLACK_CODES).map(([k, v]) => [k, v.toUpperCase()])
+) as Record<Piece['type'], string>;
+
 const pieceCode = ({ type, color }: Piece | HandPiece) =>
-	color === 'w' ? FEN_CODES[type].toUpperCase() : FEN_CODES[type];
+	color === 'w' ? WHITE_CODES[type] : BLACK_CODES[type];
 
 const encodeHand = (hand: HandPiece[], color: Color) =>
 	hand

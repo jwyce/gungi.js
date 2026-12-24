@@ -5,9 +5,12 @@ import * as fenModule from '../src/gungi/fen';
 import {
 	ADVANCED_POSITION,
 	BEGINNER_POSITION,
+	FEN_CODES,
 	Gungi,
 	INTERMEDIATE_POSITION,
 	INTRO_POSITION,
+	MARSHAL,
+	SQUARES,
 } from '../src/gungi/gungi';
 
 // The real implementation, wrapped to count how many positions are encoded.
@@ -306,5 +309,46 @@ describe('replay cost', () => {
 		encodeFEN.mockClear();
 		expect(gungi.moves()).toHaveLength(232);
 		expect(encodeFEN).not.toHaveBeenCalled();
+	});
+});
+
+describe('isolation from mutated public constants', () => {
+	it('ignores FEN_CODES mutation both before and after warming the FEN cache', () => {
+		const original = FEN_CODES[MARSHAL];
+		const expectedFen = new Gungi().fen();
+		try {
+			const warmed = new Gungi();
+			expect(warmed.fen()).toBe(expectedFen);
+
+			FEN_CODES[MARSHAL] = 'd';
+
+			const fresh = new Gungi();
+			expect(fresh.fen()).toBe(expectedFen);
+			expect(warmed.fen()).toBe(expectedFen);
+
+			const move = fresh.moves({ verbose: true })[0];
+			expect(fresh.move(move.san).after).toBe(move.after);
+			expect(fresh.fen()).toBe(move.after);
+		} finally {
+			FEN_CODES[MARSHAL] = original;
+		}
+	});
+
+	it('keeps moves() and move() consistent if callers mutate SQUARES', () => {
+		const originalSquares = [...SQUARES];
+		try {
+			const probe = new Gungi();
+			const boardMove = probe.moves({ verbose: true }).find((m) => m.from);
+			expect(boardMove).toBeDefined();
+
+			const sq = boardMove!.from!.slice(0, 3);
+			SQUARES.splice(SQUARES.indexOf(sq), 1);
+
+			const game = new Gungi();
+			expect(game.moves()).toContain(boardMove!.san);
+			expect(game.move(boardMove!).san).toBe(boardMove!.san);
+		} finally {
+			SQUARES.splice(0, SQUARES.length, ...originalSquares);
+		}
 	});
 });
